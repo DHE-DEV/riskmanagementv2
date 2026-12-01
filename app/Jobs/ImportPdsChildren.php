@@ -10,6 +10,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Throwable;
 
 /**
@@ -37,11 +38,64 @@ class ImportPdsChildren implements ShouldQueue
     /** Fortschritt so oft speichern (je n Unteraccounts). */
     protected const PROGRESS_EVERY = 10;
 
+    /**
+     * @param  int|null  $userId  Admin, der am Ende die E-Mail bekommt; null beim naechtlichen Lauf.
+     */
     public function __construct(
         public int $agencyId,
-        public int $userId,
+        public ?int $userId,
         public string $runKey,
     ) {}
+
+    /**
+     * Je Unteraccount [Account, vorab feststehender Status oder null]: eine
+     * E-Mail, die in der Liste schon vorkam, bekommt STATUS_DUPLICATE und wird
+     * nicht importiert.
+     *
+     * @param  list<array<string, mixed>>  $children
+     * @return list<array{0: array<string, mixed>, 1: ?string}>
+     */
+    public static function queueFor(array $children): array
+    {
+        $seen = [];
+        $queue = [];
+
+        foreach ($children as $child) {
+            $email = strtolower(trim((string) ($child['email'] ?? '')));
+            $duplicate = $email !== '' && isset($seen[$email]);
+            $seen[$email] = true;
+
+            $queue[] = [$child, $duplicate ? PdsAccountImportService::STATUS_DUPLICATE : null];
+        }
+
+        return $queue;
+    }
+
+    /**
+     * Startet den Import fuer eine Agentur – wie der Knopf auf der Importseite.
+     * Liefert den Cache-Schluessel des Laufs, null wenn fuer die Agentur schon
+     * einer laeuft.
+     *
+     * @param  list<array<string, mixed>>  $children
+     */
+    public static function start(Customer $agency, array $children, ?int $userId, ?string $notify): ?string
+    {
+        $queue = self::queueFor($children);
+        $runKey = 'adminv2:pds-children-import:'.Str::uuid();
+
+        // Sperre je Kunde – add() ist atomar, ein gleichzeitiger zweiter Start scheitert hier.
+        if (! Cache::add(self::agencyKey($agency->id), $runKey, now()->addDay())) {
+            return null;
+        }
+
+        Cache::put(self::queueKey($runKey), $queue, now()->addDay());
+        Cache::put(self::notifyKey($runKey), $notify, now()->addDay());
+        Cache::put(self::progressKey($runKey), ['done' => 0, 'total' => count($queue), 'result' => [], 'finished' => false, 'error' => null], now()->addDay());
+
+        self::dispatch($agency->id, $userId, $runKey);
+
+        return $runKey;
+    }
 
     public static function queueKey(string $runKey): string
     {
@@ -190,7 +244,7 @@ class ImportPdsChildren implements ShouldQueue
 
         $agency = Customer::withTrashed()->find($this->agencyId);
 
-        if ($agency) {
+        if ($agency && $this->userId) {
             User::find($this->userId)?->notify(new PdsChildrenImportCompleted($agency, $progress['result'], $progress['total'], $error));
         }
     }

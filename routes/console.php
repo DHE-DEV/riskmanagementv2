@@ -106,6 +106,14 @@ Schedule::command('travel-alert:sync-trips --full')
     ->runInBackground()
     ->appendOutputTo(storage_path('logs/travel-alert-sync-trips.log'));
 
+// Unteraccounts aller Hauptaccounts aus pds-admin pruefen, importieren und
+// zuordnen – wie der Import in Admin v2 › Kunde › Unteraccounts
+Schedule::command('pds:import-children')
+    ->dailyAt('02:20')
+    ->withoutOverlapping(120)
+    ->runInBackground()
+    ->appendOutputTo(storage_path('logs/pds-import-children.log'));
+
 // Travel Links Sync (pro Kunde ein Job auf eigener Queue)
 Schedule::command('travel-links:sync')
     ->cron('*/'.config('notifications.travel_links_sync_interval', 30).' * * * *')

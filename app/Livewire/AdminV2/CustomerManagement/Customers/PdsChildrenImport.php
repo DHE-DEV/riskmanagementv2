@@ -7,7 +7,6 @@ use App\Livewire\AdminV2\Concerns\AuthorizesAdminV2;
 use App\Models\Customer;
 use App\Services\PdsAccountImportService;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Str;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
@@ -282,31 +281,18 @@ class PdsChildrenImport extends Component
             return;
         }
 
-        // Je Unteraccount: [Account, vorab feststehender Status (doppelte E-Mail) oder null].
-        $queue = [];
-        $this->process($children, function (array $child, ?string $status) use (&$queue) {
-            $queue[] = [$child, $status];
-        });
+        $runKey = ImportPdsChildren::start($agency, $children, (int) auth()->id(), auth()->user()?->email);
 
-        $runKey = 'adminv2:pds-children-import:'.Str::uuid();
-
-        // Sperre je Kunde – add() ist atomar, ein gleichzeitiger zweiter Start scheitert hier.
-        if (! Cache::add(ImportPdsChildren::agencyKey($agency->id), $runKey, now()->addDay())) {
+        if ($runKey === null) {
             $this->attachRunningImport($service);
             $this->dispatch('adminv2-toast', message: 'Für diesen Kunden läuft schon ein Import.');
 
             return;
         }
 
-        Cache::put(ImportPdsChildren::queueKey($runKey), $queue, now()->addDay());
-        Cache::put(ImportPdsChildren::notifyKey($runKey), auth()->user()?->email, now()->addDay());
-        Cache::put(ImportPdsChildren::progressKey($runKey), ['done' => 0, 'total' => count($queue), 'result' => [], 'finished' => false, 'error' => null], now()->addDay());
-
-        ImportPdsChildren::dispatch($agency->id, (int) auth()->id(), $runKey);
-
         $this->runKey = $runKey;
         $this->runDone = 0;
-        $this->runTotal = count($queue);
+        $this->runTotal = count($children);
         $this->runQueuedAt = now()->getTimestamp();
         $this->runNotify = auth()->user()?->email;
         $this->result = [];
@@ -415,14 +401,8 @@ class PdsChildrenImport extends Component
      */
     protected function process(array $children, callable $callback): void
     {
-        $seen = [];
-
-        foreach ($children as $child) {
-            $email = strtolower(trim((string) ($child['email'] ?? '')));
-            $duplicate = $email !== '' && isset($seen[$email]);
-            $seen[$email] = true;
-
-            $callback($child, $duplicate ? PdsAccountImportService::STATUS_DUPLICATE : null);
+        foreach (ImportPdsChildren::queueFor($children) as [$child, $status]) {
+            $callback($child, $status);
         }
     }
 

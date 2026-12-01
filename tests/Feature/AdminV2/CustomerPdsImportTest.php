@@ -623,3 +623,77 @@ it('zeigt im Tab Unteraccounts 20 je Seite', function () {
         ->assertSee('von 25')
         ->assertSee('Seite 1 von 2');
 });
+
+it('importiert nachts die Unteraccounts aller Hauptaccounts wie der manuelle Import', function () {
+    Notification::fake();
+
+    $agency = Customer::factory()->create(['email' => 'zentrale@login.test', 'pds_account_id' => 3145]);
+    $known = Customer::factory()->create(['email' => 'agentur1@solamento.test', 'assign_to' => $agency->id]);
+    // Ohne Unteraccounts kein Hauptaccount – wird nicht abgefragt.
+    Customer::factory()->create(['email' => 'einzel@login.test', 'pds_account_id' => 4000]);
+    fakePds(pdsAccount(3145), [pdsAccount(1), pdsAccount(2), pdsAccount(3), pdsAccount(4, ['email' => 'AGENTUR2@solamento.test'])]);
+
+    $this->artisan('pds:import-children', ['--dry-run' => true])
+        ->expectsOutputToContain('#'.$agency->id)
+        ->assertSuccessful();
+
+    expect(Customer::where('assign_to', $agency->id)->count())->toBe(1);
+
+    $this->artisan('pds:import-children')
+        ->expectsOutputToContain('Import gestartet')
+        ->assertSuccessful();
+
+    expect(Customer::where('assign_to', $agency->id)->pluck('email')->sort()->values()->all())
+        ->toBe(['agentur1@solamento.test', 'agentur2@solamento.test', 'agentur3@solamento.test'])
+        ->and($known->fresh()->pds_account_id)->toBe(1)
+        ->and($agency->accessibleAccounts()->count())->toBe(3);
+
+    Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'accounts/4000'));
+    Notification::assertNothingSent();
+
+    // Zweite Nacht: nichts mehr zu tun, kein neuer Import.
+    Queue::fake();
+
+    $this->artisan('pds:import-children')
+        ->expectsOutputToContain('Schon vorhanden: 3')
+        ->assertSuccessful();
+
+    Queue::assertNothingPushed();
+});
+
+it('löst nachts die Zuordnung in pds-admin gekündigter bzw. deaktivierter Unteraccounts', function () {
+    $agency = Customer::factory()->create(['email' => 'zentrale@login.test', 'pds_account_id' => 3145]);
+    $deactivated = Customer::factory()->create(['email' => 'agentur1@solamento.test', 'pds_account_id' => 1, 'assign_to' => $agency->id]);
+    $cancelled = Customer::factory()->create(['email' => 'agentur2@solamento.test', 'pds_account_id' => 2, 'assign_to' => $agency->id]);
+    // Gleiche E-Mail wie ein gekuendigter Account, aber anderer Account – bleibt.
+    $sameEmail = Customer::factory()->create(['email' => 'agentur9@solamento.test', 'pds_account_id' => 9, 'assign_to' => $agency->id]);
+    // Fehlt nur in der Liste – bleibt.
+    $missing = Customer::factory()->create(['email' => 'agentur5@solamento.test', 'pds_account_id' => 5, 'assign_to' => $agency->id]);
+    $agency->accessibleAccounts()->sync([$deactivated->id, $cancelled->id, $sameEmail->id, $missing->id]);
+
+    fakePds(pdsAccount(3145), [
+        pdsAccount(1, ['status' => ['active' => false, 'deleted' => false]]),
+        pdsAccount(2, ['status' => ['active' => true, 'deleted' => true]]),
+        pdsAccount(3),
+        pdsAccount(8, ['email' => 'agentur9@solamento.test', 'status' => ['active' => false, 'deleted' => false]]),
+        pdsAccount(9),
+    ]);
+
+    $this->artisan('pds:import-children', ['--dry-run' => true])
+        ->expectsOutputToContain('2 gekündigt/deaktiviert, würden gelöst')
+        ->assertSuccessful();
+
+    expect($deactivated->fresh()->assign_to)->toBe($agency->id);
+
+    $this->artisan('pds:import-children')
+        ->expectsOutputToContain('Zuordnung gelöst: #'.$deactivated->id.', #'.$cancelled->id)
+        ->assertSuccessful();
+
+    expect($deactivated->fresh()->assign_to)->toBeNull()
+        ->and($cancelled->fresh()->assign_to)->toBeNull()
+        ->and($sameEmail->fresh()->assign_to)->toBe($agency->id)
+        ->and($missing->fresh()->assign_to)->toBe($agency->id)
+        ->and(Customer::where('email', 'agentur3@solamento.test')->value('assign_to'))->toBe($agency->id)
+        ->and($agency->accessibleAccounts()->pluck('customers.id')->sort()->values()->all())
+        ->toBe(collect([$sameEmail->id, $missing->id, Customer::where('email', 'agentur3@solamento.test')->value('id')])->sort()->values()->all());
+});

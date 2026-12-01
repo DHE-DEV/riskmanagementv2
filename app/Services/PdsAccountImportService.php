@@ -40,6 +40,8 @@ class PdsAccountImportService
 
     public const STATUS_DUPLICATE = 'duplicate';
 
+    public const STATUS_DETACHED = 'detached';
+
     public const STATUS_LABELS = [
         self::STATUS_CREATED => 'Neu angelegt',
         self::STATUS_UPDATED => 'Ergänzt',
@@ -48,6 +50,7 @@ class PdsAccountImportService
         self::STATUS_TRASHED => 'Im Papierkorb, wird zugeordnet',
         self::STATUS_INVALID => 'Ohne gültige E-Mail',
         self::STATUS_DUPLICATE => 'E-Mail doppelt in der Liste',
+        self::STATUS_DETACHED => 'In pds-admin gekündigt/deaktiviert, Zuordnung gelöst',
     ];
 
     /**
@@ -280,6 +283,44 @@ class PdsAccountImportService
         ]), fn (Customer $customer) => $agency?->accessibleAccounts()->syncWithoutDetaching([$customer->id])));
 
         return ['status' => self::STATUS_CREATED, 'customer' => $customer];
+    }
+
+    /**
+     * Ist der Account in pds-admin gekuendigt bzw. deaktiviert?
+     *
+     * @param  array<string, mixed>  $account
+     */
+    public function isInactive(array $account): bool
+    {
+        return filter_var(data_get($account, 'status.deleted'), FILTER_VALIDATE_BOOL)
+            || (data_get($account, 'status.active') !== null && ! filter_var(data_get($account, 'status.active'), FILTER_VALIDATE_BOOL));
+    }
+
+    /**
+     * Loest die Zuordnung eines in pds-admin gekuendigten bzw. deaktivierten
+     * Unteraccounts zu seiner Agentur (assign_to und Account-Zugriff). Nur fuer
+     * den Kunden mit genau dieser Account-ID – nie per E-Mail, damit ein neu
+     * angelegter Account mit derselben Adresse nicht mitgerissen wird.
+     *
+     * @param  array<string, mixed>  $account
+     */
+    public function detach(array $account, Customer $agency, bool $dryRun = false): ?Customer
+    {
+        $customer = Customer::withTrashed()
+            ->where('pds_account_id', (int) $account['id'])
+            ->where('assign_to', $agency->id)
+            ->first();
+
+        if (! $customer || $dryRun) {
+            return $customer;
+        }
+
+        DB::transaction(function () use ($customer, $agency) {
+            $customer->forceFill(['assign_to' => null])->save();
+            $agency->accessibleAccounts()->detach($customer->id);
+        });
+
+        return $customer;
     }
 
     /**
