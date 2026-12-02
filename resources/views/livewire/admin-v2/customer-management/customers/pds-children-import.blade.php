@@ -53,7 +53,7 @@
     </x-adminv2.card>
 
     @if ($agency->pds_account_id)
-        <x-adminv2.card heading="2. Unteraccounts prüfen und importieren">
+        <x-adminv2.card heading="2. Unteraccounts prüfen und abgleichen">
             <div class="mb-4 flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
                 @if ($source === 'csv')
                     @if ($csv)
@@ -74,22 +74,36 @@
             <div class="flex flex-wrap items-center gap-3">
                 <flux:button icon="magnifying-glass" wire:click="loadChildren" :disabled="($source === 'csv' && ! $csv) || $runKey" wire:loading.attr="disabled" wire:target="loadChildren">{{ $childrenLoaded ? 'Neu prüfen' : 'Unteraccounts laden und prüfen' }}</flux:button>
 
-                {{-- Auch ohne neue Unteraccounts: der Import gleicht die Mitarbeiter (User) ab. --}}
+                {{-- Auch ohne neue Unteraccounts: der Abgleich gleicht die Mitarbeiter (User) ab. --}}
                 @if ($childrenLoaded && $childTotal > 0 && ! $runKey)
                     <flux:button
                         variant="primary"
-                        icon="arrow-down-tray"
+                        icon="arrow-path"
                         wire:click="importChildren"
                         x-on:click="'Notification' in window && Notification.permission === 'default' && Notification.requestPermission()"
-                        :wire:confirm="$duplicateRows === [] ? ($importable > 0 ? $importable.' Unteraccounts jetzt anlegen bzw. ergänzen und '.$agencyName.' zuordnen?' : 'Mitarbeiter (User) aller Unteraccounts jetzt abgleichen?') : null"
+                        :wire:confirm="$duplicateRows === [] ? 'Abgleich der '.$childTotal.' Unteraccounts von '.$agencyName.' jetzt starten?' : null"
                         wire:loading.attr="disabled"
                         wire:target="importChildren"
                         :disabled="(bool) $runKey"
-                    >{{ $importable > 0 ? $importable.' importieren und zuordnen' : 'Mitarbeiter abgleichen' }}</flux:button>
+                    >Abgleich starten</flux:button>
                 @endif
 
                 <span wire:loading wire:target="csv, loadChildren, importChildren" class="text-sm text-zinc-500">Läuft … das kann bei vielen Accounts eine Weile dauern.</span>
             </div>
+
+            @if ($childrenLoaded && $childTotal > 0 && ! $runKey)
+                @php
+                    $toCreate = $childCounts[Import::STATUS_CREATED] ?? 0;
+                    $toAssign = collect($childCounts)->only([Import::STATUS_UPDATED, Import::STATUS_REASSIGNED, Import::STATUS_TRASHED])->sum();
+                    $plan = array_filter([
+                        $toCreate ? $toCreate.' neu anlegen' : null,
+                        $toAssign ? $toAssign.' ergänzen/zuordnen' : null,
+                        $source === 'api' ? 'Mitarbeiter aller Büros abgleichen' : null,
+                        $duplicateRows !== [] ? count($duplicateRows).' doppelte Accounts (Rückfrage vor dem Löschen)' : null,
+                    ]);
+                @endphp
+                <p class="mt-2 text-sm text-zinc-500">Der Abgleich: {{ $plan !== [] ? implode(' · ', $plan) : 'alles aktuell – nur prüfen' }}.</p>
+            @endif
 
             @if ($runKey)
                 {{-- Laufender Import im Hintergrund (Queue-Job), Fortschritt per wire:poll --}}
@@ -143,7 +157,7 @@
                     {{-- Doppelte Kunden: werden vor dem Import nach Rueckfrage geloescht --}}
                     <flux:callout variant="warning" icon="document-duplicate" class="mt-4" heading="{{ count($duplicateRows) }} doppelte Accounts gefunden">
                         <flux:callout.text>
-                            Diese Kunden tragen die PDS Account-ID eines Büros, aber eine andere E-Mail – entstanden beim Login eines Users mit seiner User-E-Mail. Beim Import wird gefragt, ob die ausgewählten gelöscht werden (Papierkorb); ihre User werden dann Mitarbeiter des Büros.
+                            Diese Kunden tragen die PDS Account-ID eines Büros, aber eine andere E-Mail – entstanden beim Login eines Users mit seiner User-E-Mail. Vor dem Abgleich wird gefragt, ob die ausgewählten gelöscht werden (Papierkorb); ihre User werden dann Mitarbeiter des Büros.
                         </flux:callout.text>
                     </flux:callout>
                     <div class="mt-2 max-h-80 overflow-auto">
@@ -227,9 +241,9 @@
                 <flux:heading size="lg">{{ $selected->count() }} doppelte Accounts löschen?</flux:heading>
                 <p class="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
                     @if ($selected->isNotEmpty())
-                        Diese Accounts kommen in den Papierkorb (Soft Delete), ihre User werden beim Import Mitarbeiter des jeweiligen Büros. Danach startet der Import.
+                        Diese Accounts kommen in den Papierkorb (Soft Delete), ihre User werden beim Abgleich Mitarbeiter des jeweiligen Büros. Danach startet der Abgleich.
                     @else
-                        Es ist kein doppelter Account ausgewählt – der Import startet ohne Löschen.
+                        Es ist kein doppelter Account ausgewählt – der Abgleich startet ohne Löschen.
                     @endif
                     @if ($selected->count() < count($duplicateRows))
                         {{ count($duplicateRows) - $selected->count() }} nicht ausgewählte bleiben unverändert.
@@ -250,9 +264,9 @@
 
             <div class="flex flex-wrap justify-end gap-2">
                 <flux:modal.close><flux:button variant="ghost">Abbrechen</flux:button></flux:modal.close>
-                <flux:button wire:click="resolveDuplicates(false)">Nein, nichts löschen – nur importieren</flux:button>
+                <flux:button wire:click="resolveDuplicates(false)">Nein, nichts löschen – nur abgleichen</flux:button>
                 @if ($selected->isNotEmpty())
-                    <flux:button variant="danger" icon="trash" wire:click="resolveDuplicates(true)">Ja, {{ $selected->count() }} löschen und importieren</flux:button>
+                    <flux:button variant="danger" icon="trash" wire:click="resolveDuplicates(true)">Ja, {{ $selected->count() }} löschen und abgleichen</flux:button>
                 @endif
             </div>
         </div>

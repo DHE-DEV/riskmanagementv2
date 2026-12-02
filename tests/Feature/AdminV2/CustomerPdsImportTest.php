@@ -193,7 +193,8 @@ it('importiert Unteraccounts über alle Seiten und ordnet alle dem Kunden zu', f
             PdsAccountImportService::STATUS_INVALID => 1,
             PdsAccountImportService::STATUS_TRASHED => 1,
         ])
-        ->assertSee('5 importieren und zuordnen');
+        ->assertSee('Abgleich starten')
+        ->assertSee('2 neu anlegen · 3 ergänzen/zuordnen · Mitarbeiter aller Büros abgleichen');
 
     // Die Pruefung schreibt nichts.
     expect(Customer::where('assign_to', $agency->id)->count())->toBe(0);
@@ -400,8 +401,8 @@ it('importiert im Hintergrund per Queue, zeigt den Fortschritt und benachrichtig
     $otherTab = Livewire::actingAs($admin)
         ->test(PdsChildrenImport::class, ['customer' => $agency->id])
         ->call('loadChildren')
-        ->assertSee('25 importieren und zuordnen')
-        ->assertSeeHtml('wire:confirm="25 Unteraccounts jetzt anlegen');
+        ->assertSee('Abgleich starten')
+        ->assertSeeHtml('wire:confirm="Abgleich der 25 Unteraccounts');
 
     $component = Livewire::actingAs($admin)
         ->test(PdsChildrenImport::class, ['customer' => $agency->id])
@@ -411,7 +412,7 @@ it('importiert im Hintergrund per Queue, zeigt den Fortschritt und benachrichtig
         ->assertSee('Import läuft im Hintergrund')
         ->assertSee('am Ende kommt eine E-Mail an '.$admin->email)
         ->assertSee('0 von 25')
-        ->assertDontSee('25 importieren und zuordnen');
+        ->assertDontSee('Abgleich starten');
 
     $runKey = $component->get('runKey');
     Queue::assertPushed(ImportPdsChildren::class, fn (ImportPdsChildren $job) => $job->agencyId === $agency->id && $job->userId === $admin->id && $job->runKey === $runKey);
@@ -422,7 +423,7 @@ it('importiert im Hintergrund per Queue, zeigt den Fortschritt und benachrichtig
         ->assertDispatched('adminv2-toast', message: 'Für diesen Kunden läuft schon ein Import.')
         ->assertSet('runKey', $runKey)
         ->assertSee('0 von 25')
-        ->assertDontSee('25 importieren und zuordnen');
+        ->assertDontSee('Abgleich starten');
     Queue::assertPushed(ImportPdsChildren::class, 1);
 
     Livewire::actingAs($admin)->test(PdsChildrenImport::class, ['customer' => $agency->id])
