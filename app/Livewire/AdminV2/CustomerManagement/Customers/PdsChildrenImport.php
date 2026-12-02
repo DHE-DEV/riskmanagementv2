@@ -6,6 +6,7 @@ use App\Jobs\ImportPdsChildren;
 use App\Livewire\AdminV2\Concerns\AuthorizesAdminV2;
 use App\Models\Customer;
 use App\Services\PdsAccountImportService;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Facades\Cache;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Locked;
@@ -82,6 +83,18 @@ class PdsChildrenImport extends Component
 
     #[Locked]
     public bool $childrenLoaded = false;
+
+    /**
+     * Doppelte Kunden (Login mit einer User-E-Mail) der Unteraccounts und des
+     * Hauptaccounts – vor dem Import wird gefragt, ob sie geloescht werden.
+     *
+     * @var list<array{id: int, label: string, email: string, created_at: ?string, office_id: int, office: string}>
+     */
+    #[Locked]
+    public array $duplicateRows = [];
+
+    /** @var list<int> zum Loeschen ausgewaehlte doppelte Kunden */
+    public array $selectedDuplicates = [];
 
     /** @var array<string, int>|null Ergebnis des letzten bzw. laufenden Imports */
     #[Locked]
@@ -221,7 +234,7 @@ class PdsChildrenImport extends Component
 
     protected function resetChildren(): void
     {
-        $this->reset(['childCounts', 'childRows', 'csvSkipped', 'childrenLoaded', 'result', 'error']);
+        $this->reset(['childCounts', 'childRows', 'csvSkipped', 'childrenLoaded', 'duplicateRows', 'selectedDuplicates', 'result', 'error']);
     }
 
     public function loadChildren(PdsAccountImportService $service): void
@@ -256,6 +269,16 @@ class PdsChildrenImport extends Component
             ];
         });
 
+        $this->duplicateRows = array_map(fn (array $row) => [
+            'id' => $row['customer']->id,
+            'label' => Index::label($row['customer']),
+            'email' => (string) $row['customer']->email,
+            'created_at' => $row['customer']->created_at?->format('d.m.Y'),
+            'office_id' => $row['office']->id,
+            'office' => Index::label($row['office']),
+        ], $service->duplicatesForImport($agency, $children));
+        $this->selectedDuplicates = array_column($this->duplicateRows, 'id');
+
         $this->childrenLoaded = true;
         $this->result = null;
         $this->error = null;
@@ -263,19 +286,67 @@ class PdsChildrenImport extends Component
 
     /**
      * Startet den Import im Hintergrund: laedt die Unteraccounts einmal und
-     * uebergibt sie dem Queue-Job.
+     * uebergibt sie dem Queue-Job. Gibt es doppelte Kunden, wird vorher
+     * gefragt, ob sie geloescht werden (resolveDuplicates).
      */
     public function importChildren(PdsAccountImportService $service): void
     {
-        $agency = $this->customer();
-
         if ($this->attachRunningImport($service)) {
             $this->dispatch('adminv2-toast', message: 'Für diesen Kunden läuft schon ein Import.');
 
             return;
         }
 
+        if ($this->duplicateRows !== []) {
+            $this->modal('pds-import-duplicates')->show();
+
+            return;
+        }
+
+        $this->startImport($service);
+    }
+
+    /**
+     * Antwort auf die Rueckfrage: die ausgewaehlten doppelten Kunden loeschen
+     * (Soft Delete) oder alle behalten – danach importieren.
+     */
+    public function resolveDuplicates(PdsAccountImportService $service, bool $delete): void
+    {
+        $this->modal('pds-import-duplicates')->close();
+
+        $agency = $this->customer();
         $children = $this->children($service, $agency);
+
+        if ($children === null) {
+            return;
+        }
+
+        $deleted = 0;
+
+        if ($delete) {
+            // Erneut pruefen: nur, was jetzt noch als Doppel gilt und ausgewaehlt ist.
+            $selected = array_intersect(array_map('intval', $this->selectedDuplicates), array_column($this->duplicateRows, 'id'));
+            $duplicates = new EloquentCollection(array_column($service->duplicatesForImport($agency, $children), 'customer'));
+            $deleted = $service->deleteDuplicateAccounts($duplicates->whereIn('id', $selected));
+        }
+
+        $this->duplicateRows = [];
+        $this->selectedDuplicates = [];
+
+        if ($deleted > 0) {
+            $this->dispatch('adminv2-toast', message: "{$deleted} doppelte Kunden gelöscht.");
+        }
+
+        $this->startImport($service, $children);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>|null  $children
+     */
+    protected function startImport(PdsAccountImportService $service, ?array $children = null): void
+    {
+        $agency = $this->customer();
+        $children ??= $this->children($service, $agency);
 
         if ($children === null) {
             return;

@@ -184,19 +184,80 @@ class PdsAccountImportService
 
     /**
      * Der Plattform-Kunde zu einem Account – per Account-ID, sonst per E-Mail.
+     * Gibt es mehrere mit der Account-ID (Doppel aus dem Login mit einer
+     * User-E-Mail), zaehlt der mit der Account-E-Mail, dann ein nicht
+     * geloeschter, dann der aelteste.
      *
      * @param  array<string, mixed>  $account
      */
     public function findCustomer(array $account): ?Customer
     {
+        $email = $this->email($account);
+
         $customer = Customer::withTrashed()
             ->where('pds_account_id', (int) $account['id'])
+            ->when($email !== null, fn ($query) => $query->orderByRaw('email = ? desc', [$email]))
+            ->orderByRaw('deleted_at is null desc')
             ->orderBy('id')
             ->first();
 
-        $email = $this->email($account);
-
         return $customer ?? ($email === null ? null : Customer::withTrashed()->where('email', $email)->orderBy('id')->first());
+    }
+
+    /**
+     * Doppelte Kunden eines Bueros: weitere Kunden mit seiner PDS Account-ID,
+     * aber einer anderen E-Mail – entstanden beim Login eines Users mit seiner
+     * User-E-Mail. Kunden mit Unteraccounts zaehlen nie dazu.
+     *
+     * @return Collection<int, Customer>
+     */
+    public function duplicatesOf(Customer $office, ?string $accountEmail = null): Collection
+    {
+        if (! $office->pds_account_id) {
+            return new Collection;
+        }
+
+        return Customer::query()
+            ->where('pds_account_id', $office->pds_account_id)
+            ->whereKeyNot($office->id)
+            ->whereNotIn('email', array_values(array_filter([$office->email, $accountEmail])))
+            ->doesntHave('assignedCustomers')
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
+     * Doppelte Kunden ueber alle Unteraccounts einer Agentur und die Agentur
+     * selbst – fuer die Rueckfrage vor dem Import.
+     *
+     * @param  list<array<string, mixed>>  $children
+     * @return list<array{customer: Customer, office: Customer}>
+     */
+    public function duplicatesForImport(Customer $agency, array $children): array
+    {
+        $accounts = collect($children)->keyBy(fn (array $child) => (int) $child['id']);
+        $ids = $accounts->keys()->push((int) $agency->pds_account_id)->filter()->unique();
+
+        // Nur Account-IDs mit mehr als einem Kunden kommen in Frage.
+        $shared = Customer::query()->whereIn('pds_account_id', $ids)
+            ->groupBy('pds_account_id')->havingRaw('count(*) > 1')->pluck('pds_account_id');
+
+        $result = [];
+
+        foreach ($shared as $accountId) {
+            $account = $accounts->get((int) $accountId);
+            $office = (int) $accountId === (int) $agency->pds_account_id ? $agency : ($account ? $this->findCustomer($account) : null);
+
+            if (! $office) {
+                continue;
+            }
+
+            foreach ($this->duplicatesOf($office, $account ? $this->email($account) : null) as $duplicate) {
+                $result[] = ['customer' => $duplicate, 'office' => $office];
+            }
+        }
+
+        return $result;
     }
 
     /**

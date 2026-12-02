@@ -400,7 +400,8 @@ it('importiert im Hintergrund per Queue, zeigt den Fortschritt und benachrichtig
     $otherTab = Livewire::actingAs($admin)
         ->test(PdsChildrenImport::class, ['customer' => $agency->id])
         ->call('loadChildren')
-        ->assertSee('25 importieren und zuordnen');
+        ->assertSee('25 importieren und zuordnen')
+        ->assertSeeHtml('wire:confirm="25 Unteraccounts jetzt anlegen');
 
     $component = Livewire::actingAs($admin)
         ->test(PdsChildrenImport::class, ['customer' => $agency->id])
@@ -817,4 +818,63 @@ it('fragt beim User-Abgleich, ob doppelte Accounts gelöscht werden, und löscht
         ->and(Employee::where('legacy_usersweb_id', 11)->value('customer_id'))->toBe($office->id)
         ->and($real->fresh()->trashed())->toBeFalse()
         ->and(Employee::where('legacy_usersweb_id', 12)->exists())->toBeFalse();
+});
+
+it('zeigt beim Import doppelte Accounts der Büros und löscht nur die ausgewählten nach Rückfrage', function () {
+    $admin = pdsImportAdmin();
+    $agency = Customer::factory()->create(['email' => 'zentrale@login.test', 'pds_account_id' => 3145]);
+    // Doppel aelter als das Buero: beim Login mit der User-E-Mail entstanden.
+    $duplicate = Customer::factory()->create(['email' => 'user11@solamento.test', 'pds_account_id' => 1, 'provider' => 'laravelpassport', 'provider_id' => 'lp-11']);
+    $office = Customer::factory()->create(['email' => 'agentur1@solamento.test', 'pds_account_id' => 1, 'assign_to' => $agency->id]);
+    $kept = Customer::factory()->create(['email' => 'user21@solamento.test', 'pds_account_id' => 2]);
+    $office2 = Customer::factory()->create(['email' => 'agentur2@solamento.test', 'pds_account_id' => 2, 'assign_to' => $agency->id]);
+
+    fakePds(pdsAccount(3145), [pdsAccount(1), pdsAccount(2)], [
+        1 => [pdsUser(11, 1)],
+        2 => [pdsUser(21, 2)],
+    ]);
+
+    $page = Livewire::actingAs($admin)
+        ->test(PdsChildrenImport::class, ['customer' => $agency->id])
+        ->call('loadChildren')
+        ->assertSet('duplicateRows', fn (array $rows) => array_column($rows, 'id') === [$duplicate->id, $kept->id]
+            && array_column($rows, 'office_id') === [$office->id, $office2->id])
+        ->assertSee('2 doppelte Accounts gefunden')
+        // Erst die Rueckfrage, noch kein Import.
+        ->call('importChildren')
+        ->assertSet('runKey', null)
+        ->assertSee('2 doppelte Accounts löschen?');
+
+    // Nur das erste löschen.
+    $page->set('selectedDuplicates', [$duplicate->id])
+        ->assertSee('1 doppelte Accounts löschen?')
+        ->call('resolveDuplicates', true)
+        ->assertDispatched('adminv2-toast', message: '1 doppelte Kunden gelöscht.')
+        // Nach dem Import zeigt die Vorschau nur noch das behaltene Doppel.
+        ->call('refreshRun')
+        ->assertSet('duplicateRows', fn (array $rows) => array_column($rows, 'id') === [$kept->id]);
+
+    expect(Customer::withTrashed()->find($duplicate->id)->trashed())->toBeTrue()
+        ->and($kept->fresh()->trashed())->toBeFalse()
+        // Das Buero bleibt zugeordnet, nicht das aeltere Doppel.
+        ->and($office->fresh()->assign_to)->toBe($agency->id)
+        ->and(Employee::where('legacy_usersweb_id', 11)->value('customer_id'))->toBe($office->id)
+        ->and(Employee::where('legacy_usersweb_id', 21)->exists())->toBeFalse();
+});
+
+it('importiert ohne zu löschen, wenn die Rückfrage verneint wird', function () {
+    $agency = Customer::factory()->create(['email' => 'zentrale@login.test', 'pds_account_id' => 3145]);
+    Customer::factory()->create(['email' => 'agentur1@solamento.test', 'pds_account_id' => 1, 'assign_to' => $agency->id]);
+    $duplicate = Customer::factory()->create(['email' => 'user11@solamento.test', 'pds_account_id' => 1]);
+    fakePds(pdsAccount(3145), [pdsAccount(1)], [1 => [pdsUser(11, 1)]]);
+
+    Livewire::actingAs(pdsImportAdmin())
+        ->test(PdsChildrenImport::class, ['customer' => $agency->id])
+        ->call('loadChildren')
+        ->call('importChildren')
+        ->call('resolveDuplicates', false)
+        ->assertNotDispatched('adminv2-toast', message: '1 doppelte Kunden gelöscht.');
+
+    expect($duplicate->fresh()->trashed())->toBeFalse()
+        ->and(Employee::where('legacy_usersweb_id', 11)->exists())->toBeFalse();
 });

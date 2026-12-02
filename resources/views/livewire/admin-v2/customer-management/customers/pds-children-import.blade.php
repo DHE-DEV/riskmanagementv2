@@ -74,17 +74,18 @@
             <div class="flex flex-wrap items-center gap-3">
                 <flux:button icon="magnifying-glass" wire:click="loadChildren" :disabled="($source === 'csv' && ! $csv) || $runKey" wire:loading.attr="disabled" wire:target="loadChildren">{{ $childrenLoaded ? 'Neu prüfen' : 'Unteraccounts laden und prüfen' }}</flux:button>
 
-                @if ($childrenLoaded && $importable > 0 && ! $runKey)
+                {{-- Auch ohne neue Unteraccounts: der Import gleicht die Mitarbeiter (User) ab. --}}
+                @if ($childrenLoaded && $childTotal > 0 && ! $runKey)
                     <flux:button
                         variant="primary"
                         icon="arrow-down-tray"
                         wire:click="importChildren"
                         x-on:click="'Notification' in window && Notification.permission === 'default' && Notification.requestPermission()"
-                        wire:confirm="{{ $importable }} Unteraccounts jetzt anlegen bzw. ergänzen und {{ $agencyName }} zuordnen?"
+                        :wire:confirm="$duplicateRows === [] ? ($importable > 0 ? $importable.' Unteraccounts jetzt anlegen bzw. ergänzen und '.$agencyName.' zuordnen?' : 'Mitarbeiter (User) aller Unteraccounts jetzt abgleichen?') : null"
                         wire:loading.attr="disabled"
                         wire:target="importChildren"
                         :disabled="(bool) $runKey"
-                    >{{ $importable }} importieren und zuordnen</flux:button>
+                    >{{ $importable > 0 ? $importable.' importieren und zuordnen' : 'Mitarbeiter abgleichen' }}</flux:button>
                 @endif
 
                 <span wire:loading wire:target="csv, loadChildren, importChildren" class="text-sm text-zinc-500">Läuft … das kann bei vielen Accounts eine Weile dauern.</span>
@@ -138,6 +139,39 @@
                     @endforeach
                 </div>
 
+                @if ($duplicateRows !== [])
+                    {{-- Doppelte Kunden: werden vor dem Import nach Rueckfrage geloescht --}}
+                    <flux:callout variant="warning" icon="document-duplicate" class="mt-4" heading="{{ count($duplicateRows) }} doppelte Accounts gefunden">
+                        <flux:callout.text>
+                            Diese Kunden tragen die PDS Account-ID eines Büros, aber eine andere E-Mail – entstanden beim Login eines Users mit seiner User-E-Mail. Beim Import wird gefragt, ob die ausgewählten gelöscht werden (Papierkorb); ihre User werden dann Mitarbeiter des Büros.
+                        </flux:callout.text>
+                    </flux:callout>
+                    <div class="mt-2 max-h-80 overflow-auto">
+                        <table class="w-full text-left text-sm">
+                            <thead class="sticky top-0 bg-white text-xs text-zinc-500 dark:bg-zinc-900">
+                                <tr>
+                                    <th class="w-8 py-2 pe-3 font-medium"><span class="sr-only">Löschen</span></th>
+                                    <th class="py-2 pe-3 font-medium">Doppelter Account</th>
+                                    <th class="py-2 pe-3 font-medium">E-Mail</th>
+                                    <th class="py-2 pe-3 font-medium">Angelegt</th>
+                                    <th class="py-2 font-medium">Gehört zum Büro</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-zinc-100 dark:divide-zinc-800">
+                                @foreach ($duplicateRows as $duplicate)
+                                    <tr wire:key="duplicate-{{ $duplicate['id'] }}">
+                                        <td class="py-2 pe-3"><flux:checkbox wire:model.live="selectedDuplicates" :value="$duplicate['id']" aria-label="#{{ $duplicate['id'] }} löschen" /></td>
+                                        <td class="py-2 pe-3"><a href="{{ route('adminv2.customer-management.customers.edit', $duplicate['id']) }}" target="_blank" class="{{ $link }}">#{{ $duplicate['id'] }} {{ $duplicate['label'] }}</a></td>
+                                        <td class="py-2 pe-3">{{ $duplicate['email'] }}</td>
+                                        <td class="py-2 pe-3 tabular-nums">{{ $duplicate['created_at'] }}</td>
+                                        <td class="py-2"><a href="{{ route('adminv2.customer-management.customers.edit', $duplicate['office_id']) }}" target="_blank" class="{{ $link }}">#{{ $duplicate['office_id'] }} {{ $duplicate['office'] }}</a></td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
+
                 @if ($childRows !== [])
                     <div class="mt-4 w-64">
                         <flux:select wire:model.live="childFilter" aria-label="Vorschau filtern">
@@ -182,4 +216,45 @@
             @endif
         </x-adminv2.card>
     @endif
+
+    {{-- Rueckfrage vor dem Import: ausgewaehlte doppelte Accounts loeschen? --}}
+    <flux:modal name="pds-import-duplicates" class="md:w-[40rem]">
+        @php
+            $selected = collect($duplicateRows)->whereIn('id', array_map('intval', $selectedDuplicates));
+        @endphp
+        <div class="flex flex-col gap-5">
+            <div>
+                <flux:heading size="lg">{{ $selected->count() }} doppelte Accounts löschen?</flux:heading>
+                <p class="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
+                    @if ($selected->isNotEmpty())
+                        Diese Accounts kommen in den Papierkorb (Soft Delete), ihre User werden beim Import Mitarbeiter des jeweiligen Büros. Danach startet der Import.
+                    @else
+                        Es ist kein doppelter Account ausgewählt – der Import startet ohne Löschen.
+                    @endif
+                    @if ($selected->count() < count($duplicateRows))
+                        {{ count($duplicateRows) - $selected->count() }} nicht ausgewählte bleiben unverändert.
+                    @endif
+                </p>
+            </div>
+
+            @if ($selected->isNotEmpty())
+                <ul class="flex max-h-72 flex-col divide-y divide-zinc-100 overflow-auto rounded-xl border border-zinc-200 text-sm dark:divide-zinc-800 dark:border-zinc-800">
+                    @foreach ($selected as $duplicate)
+                        <li wire:key="confirm-duplicate-{{ $duplicate['id'] }}" class="flex flex-wrap items-baseline justify-between gap-x-3 px-4 py-2.5">
+                            <span class="font-medium text-zinc-900 dark:text-white">#{{ $duplicate['id'] }} {{ $duplicate['label'] }}</span>
+                            <span class="text-zinc-500">{{ $duplicate['email'] }} · Büro #{{ $duplicate['office_id'] }}</span>
+                        </li>
+                    @endforeach
+                </ul>
+            @endif
+
+            <div class="flex flex-wrap justify-end gap-2">
+                <flux:modal.close><flux:button variant="ghost">Abbrechen</flux:button></flux:modal.close>
+                <flux:button wire:click="resolveDuplicates(false)">Nein, nichts löschen – nur importieren</flux:button>
+                @if ($selected->isNotEmpty())
+                    <flux:button variant="danger" icon="trash" wire:click="resolveDuplicates(true)">Ja, {{ $selected->count() }} löschen und importieren</flux:button>
+                @endif
+            </div>
+        </div>
+    </flux:modal>
 </div>
