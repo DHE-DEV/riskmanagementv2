@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Customer;
 use App\Models\Employee;
 use App\Models\EmployeeGroup;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -343,7 +344,7 @@ class PdsAccountImportService
      *
      * @return array<string, int> Status => Anzahl
      */
-    public function syncUsers(Customer $customer): array
+    public function syncUsers(Customer $customer, ?array $users = null): array
     {
         // Ohne Schnittstelle (CSV-Import) gibt es keine User abzugleichen.
         if (! $customer->pds_account_id || ! $this->isConfigured()) {
@@ -351,7 +352,7 @@ class PdsAccountImportService
         }
 
         try {
-            $users = $this->fetchUsers((int) $customer->pds_account_id);
+            $users ??= $this->fetchUsers((int) $customer->pds_account_id);
         } catch (RuntimeException) {
             return [self::USER_ERROR => 1];
         }
@@ -368,6 +369,56 @@ class PdsAccountImportService
         return array_filter(array_replace(array_fill_keys([
             self::USER_CREATED, self::USER_UPDATED, self::USER_DEACTIVATED, self::USER_UNCHANGED, self::USER_CONFLICT,
         ], 0), $result));
+    }
+
+    /**
+     * Doppelte Kunden zu den Usern eines Kunden: beim ersten Login eines Users
+     * mit seiner User-E-Mail entstand ein eigener Kunde zum selben PDS-Account
+     * (gleiche pds_account_id). Er verhindert, dass der User als Mitarbeiter
+     * abgeglichen wird. Kunden mit Unteraccounts zaehlen nie dazu.
+     *
+     * @param  list<array<string, mixed>>  $users
+     * @return Collection<int, Customer>
+     */
+    public function duplicateAccounts(Customer $customer, array $users): Collection
+    {
+        $emails = collect($users)->map(fn (array $user) => $this->email($user))->filter()
+            ->reject(fn (string $email) => strcasecmp($email, (string) $customer->email) === 0)
+            ->unique()->values();
+
+        if ($emails->isEmpty() || ! $customer->pds_account_id) {
+            return new Collection;
+        }
+
+        return Customer::query()
+            ->whereKeyNot($customer->id)
+            ->where('pds_account_id', $customer->pds_account_id)
+            ->whereIn('email', $emails)
+            ->doesntHave('assignedCustomers')
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
+     * Doppelte Kunden in den Papierkorb (Soft Delete), ihre Mitarbeiter werden
+     * deaktiviert. Die SSO-Verknuepfung wird geloest, damit der naechste Login des Users ihn nicht wiederherstellt,
+     * sondern ueber den Mitarbeiter im richtigen Kunden landet.
+     *
+     * @param  Collection<int, Customer>  $duplicates
+     */
+    public function deleteDuplicateAccounts(Collection $duplicates): int
+    {
+        foreach ($duplicates as $duplicate) {
+            DB::transaction(function () use ($duplicate) {
+                $duplicate->forceFill(['provider' => null, 'provider_id' => null, 'provider_token' => null, 'provider_refresh_token' => null])->save();
+                // Sein Inhaber-Eintrag traegt dieselbe E-Mail – aktiv bliebe der
+                // Login per Mitarbeiter mehrdeutig.
+                Employee::where('customer_id', $duplicate->id)->update(['is_active' => false]);
+                $duplicate->delete();
+            });
+        }
+
+        return $duplicates->count();
     }
 
     /**

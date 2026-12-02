@@ -88,3 +88,30 @@
         </div>
     @endif
 </div>
+
+{{-- Rueckfrage vor dem Abgleich: doppelte Kunden zu den Usern loeschen? --}}
+<flux:modal name="pds-duplicates" class="md:w-[36rem]">
+    <div class="flex flex-col gap-5">
+        <div>
+            <flux:heading size="lg">Doppelte Accounts löschen?</flux:heading>
+            <p class="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
+                Zu diesen Usern aus pds-admin gibt es einen eigenen Kunden mit der User-E-Mail – entstanden beim Login mit dieser Adresse.
+                Gelöscht werden sie in den Papierkorb (Soft Delete) und der User wird Mitarbeiter dieses Kunden. Behaltene Accounts bleiben unverändert, der User wird dann nicht als Mitarbeiter übernommen.
+            </p>
+        </div>
+
+        <ul class="flex flex-col divide-y divide-zinc-100 rounded-xl border border-zinc-200 text-sm dark:divide-zinc-800 dark:border-zinc-800">
+            @foreach ($pdsDuplicates as $duplicate)
+                <li wire:key="pds-duplicate-{{ $duplicate['id'] }}" class="flex flex-wrap items-baseline justify-between gap-x-3 px-4 py-2.5">
+                    <a href="{{ route('adminv2.customer-management.customers.edit', ['customer' => $duplicate['id']]) }}" target="_blank" class="font-medium text-zinc-900 hover:underline dark:text-white">#{{ $duplicate['id'] }} {{ $duplicate['label'] }}</a>
+                    <span class="text-zinc-500">{{ $duplicate['email'] }}@if ($duplicate['created_at']) · angelegt {{ $duplicate['created_at'] }}@endif</span>
+                </li>
+            @endforeach
+        </ul>
+
+        <div class="flex flex-wrap justify-end gap-2">
+            <flux:button variant="ghost" wire:click="resolvePdsDuplicates(false)">Nein, behalten</flux:button>
+            <flux:button variant="danger" icon="trash" wire:click="resolvePdsDuplicates(true)">Ja, {{ count($pdsDuplicates) }} löschen</flux:button>
+        </div>
+    </div>
+</flux:modal>

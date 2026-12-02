@@ -777,3 +777,44 @@ it('gleicht beim Import der Unteraccounts auch die User der Büros und des Haupt
         ->and(Employee::whereIn('legacy_usersweb_id', [31, 32])->pluck('customer_id')->unique()->all())->toBe([Customer::where('pds_account_id', 1)->value('id')])
         ->and(Employee::where('legacy_usersweb_id', 33)->value('customer_id'))->toBe($office2->id);
 });
+
+it('fragt beim User-Abgleich, ob doppelte Accounts gelöscht werden, und löscht sie nur mit Ja', function () {
+    $office = Customer::factory()->create(['email' => 'buero@login.test', 'pds_account_id' => 3145]);
+    // Beim Login mit der User-E-Mail entstanden: eigener Kunde zum selben PDS-Account.
+    $duplicate = Customer::factory()->create(['email' => 'user11@solamento.test', 'pds_account_id' => 3145, 'provider' => 'laravelpassport', 'provider_id' => 'lp-11']);
+    // Eigenstaendiger Kunde mit anderer Account-ID – kein Doppel.
+    $real = Customer::factory()->create(['email' => 'user12@solamento.test', 'pds_account_id' => 999]);
+
+    fakePds(pdsAccount(3145), [], [3145 => [pdsUser(10, 3145, ['email' => 'buero@login.test']), pdsUser(11, 3145), pdsUser(12, 3145)]]);
+
+    $editor = Livewire::actingAs(pdsImportAdmin())
+        ->test(\App\Livewire\AdminV2\CustomerManagement\Customers\Editor::class, ['customer' => $office->id])
+        ->set('tab', 'employees')
+        ->call('syncPdsUsers')
+        ->assertSet('pdsDuplicates', fn (array $rows) => array_column($rows, 'id') === [$duplicate->id])
+        ->assertSee('Doppelte Accounts löschen?')
+        ->assertSee('user11@solamento.test');
+
+    // Vor der Antwort wird nichts abgeglichen.
+    expect(Employee::where('legacy_usersweb_id', 11)->exists())->toBeFalse();
+
+    // Nein: Account bleibt, der User wird nicht übernommen.
+    $editor->call('resolvePdsDuplicates', false)
+        ->assertSet('pdsDuplicates', []);
+
+    expect($duplicate->fresh()->trashed())->toBeFalse()
+        ->and(Employee::where('legacy_usersweb_id', 11)->exists())->toBeFalse();
+
+    // Ja: Soft Delete, SSO-Verknüpfung gelöst, User wird Mitarbeiter.
+    $editor->call('syncPdsUsers')
+        ->call('resolvePdsDuplicates', true)
+        ->assertDispatched('adminv2-toast', fn (string $name, array $params) => str_starts_with($params['message'], '1 doppelte Kunden gelöscht.'));
+
+    $trashed = Customer::withTrashed()->find($duplicate->id);
+    expect($trashed->trashed())->toBeTrue()
+        ->and($trashed->provider_id)->toBeNull()
+        ->and(Employee::where('customer_id', $duplicate->id)->where('is_active', true)->exists())->toBeFalse()
+        ->and(Employee::where('legacy_usersweb_id', 11)->value('customer_id'))->toBe($office->id)
+        ->and($real->fresh()->trashed())->toBeFalse()
+        ->and(Employee::where('legacy_usersweb_id', 12)->exists())->toBeFalse();
+});

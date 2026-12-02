@@ -2,10 +2,13 @@
 
 namespace App\Livewire\AdminV2\CustomerManagement\Customers;
 
+use App\Models\Customer;
 use App\Models\Employee;
 use App\Services\PdsAccountImportService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Livewire\Attributes\Computed;
+use Livewire\Attributes\Locked;
+use RuntimeException;
 
 /**
  * Tab „Mitarbeiter“: Mitarbeiter-Zugaenge, die der Kunde selbst angelegt hat
@@ -55,8 +58,17 @@ trait ListsCustomerEmployees
     }
 
     /**
+     * Doppelte Kunden, die vor dem Abgleich zur Loeschung anstehen.
+     *
+     * @var list<array{id: int, label: string, email: string, created_at: ?string}>
+     */
+    #[Locked]
+    public array $pdsDuplicates = [];
+
+    /**
      * Die User des PDS-Accounts als Mitarbeiter abgleichen – wie beim Import
-     * der Unteraccounts.
+     * der Unteraccounts. Gibt es zu Usern doppelte Kunden (beim Login mit der
+     * User-E-Mail entstanden), wird vorher gefragt, ob sie geloescht werden.
      */
     public function syncPdsUsers(PdsAccountImportService $service): void
     {
@@ -66,12 +78,65 @@ trait ListsCustomerEmployees
             return;
         }
 
-        $result = $service->syncUsers($this->customer);
+        try {
+            $users = $service->fetchUsers((int) $this->customer->pds_account_id);
+        } catch (RuntimeException $e) {
+            $this->dispatch('adminv2-toast', message: $e->getMessage(), variant: 'danger');
+
+            return;
+        }
+
+        $duplicates = $service->duplicateAccounts($this->customer, $users);
+
+        if ($duplicates->isNotEmpty()) {
+            $this->pdsDuplicates = $duplicates->map(fn (Customer $duplicate) => [
+                'id' => $duplicate->id,
+                'label' => Index::label($duplicate),
+                'email' => (string) $duplicate->email,
+                'created_at' => $duplicate->created_at?->format('d.m.Y'),
+            ])->all();
+            $this->modal('pds-duplicates')->show();
+
+            return;
+        }
+
+        $this->finishPdsUserSync($service, $users);
+    }
+
+    /**
+     * Antwort auf die Rueckfrage: doppelte Kunden loeschen (Soft Delete) oder
+     * behalten – danach abgleichen. Behaltene User bleiben uebersprungen.
+     */
+    public function resolvePdsDuplicates(PdsAccountImportService $service, bool $delete): void
+    {
+        $this->modal('pds-duplicates')->close();
+
+        $deleted = 0;
+
+        if ($delete && $this->pdsDuplicates !== []) {
+            // Erneut pruefen: nur, was jetzt noch als Doppel gilt.
+            $users = $service->fetchUsers((int) $this->customer->pds_account_id);
+            $duplicates = $service->duplicateAccounts($this->customer, $users)
+                ->whereIn('id', array_column($this->pdsDuplicates, 'id'));
+            $deleted = $service->deleteDuplicateAccounts($duplicates);
+        }
+
+        $this->pdsDuplicates = [];
+        $this->finishPdsUserSync($service, null, $deleted);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>|null  $users
+     */
+    protected function finishPdsUserSync(PdsAccountImportService $service, ?array $users, int $deleted = 0): void
+    {
+        $result = $service->syncUsers($this->customer, $users);
         unset($this->employees, $this->employeeCount);
 
-        $this->dispatch('adminv2-toast', message: $result === []
-            ? 'In pds-admin sind keine User hinterlegt.'
-            : collect($result)->map(fn (int $count, string $status) => PdsAccountImportService::STATUS_LABELS[$status].": {$count}")->implode(', '));
+        $message = collect($result)->map(fn (int $count, string $status) => PdsAccountImportService::STATUS_LABELS[$status].": {$count}")->implode(', ')
+            ?: 'In pds-admin sind keine User hinterlegt.';
+
+        $this->dispatch('adminv2-toast', message: ($deleted ? "{$deleted} doppelte Kunden gelöscht. " : '').$message);
     }
 
     #[Computed]

@@ -487,3 +487,22 @@ test('Callback ohne E-Mail vom Anbieter wird abgelehnt', function () {
 
     $this->assertGuest('customer');
 });
+
+test('als Doppel gelöschter Kunde wird beim Login nicht wiederhergestellt, der User landet als Mitarbeiter im Büro', function () {
+    config(['services.sso.driver' => 'laravelpassport']);
+
+    $office = Customer::factory()->create(['email' => 'buero@example.com']);
+    \App\Models\Employee::create(['customer_id' => $office->id, 'first_name' => 'Ute', 'last_name' => 'User', 'email' => 'user@example.com', 'is_active' => true]);
+    $duplicate = Customer::factory()->create(['email' => 'user@example.com']);
+    \App\Models\Employee::where('customer_id', $duplicate->id)->update(['is_active' => false]);
+    $duplicate->delete();
+
+    $provider = Mockery::mock();
+    $provider->shouldReceive('user')->once()->andReturn(fakeSsoUser('lp-user', 'user@example.com'));
+    Socialite::shouldReceive('driver')->with('laravelpassport')->andReturn($provider);
+
+    $this->get('/auth/callback')->assertRedirect('/customer/dashboard');
+
+    expect(auth('customer')->id())->toBe($office->id)
+        ->and($duplicate->fresh()->trashed())->toBeTrue();
+});

@@ -181,6 +181,12 @@ class KeycloakAuthController extends Controller
         if (! $customer && $email) {
             $existing = Customer::withTrashed()->where('email', $email)->first();
 
+            // Als Doppel geloeschter Kunde (User-Abgleich aus pds-admin): nicht
+            // wiederherstellen, der User meldet sich als Mitarbeiter an.
+            if ($existing?->trashed() && Employee::where('email', $email)->where('is_active', true)->where('customer_id', '!=', $existing->id)->exists()) {
+                $existing = null;
+            }
+
             if ($existing) {
                 $existing->update([
                     'provider' => $driver,
