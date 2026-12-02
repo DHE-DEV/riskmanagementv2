@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Models\Customer;
+use App\Models\Employee;
+use App\Models\EmployeeGroup;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -42,6 +44,18 @@ class PdsAccountImportService
 
     public const STATUS_DETACHED = 'detached';
 
+    public const USER_CREATED = 'user_created';
+
+    public const USER_UPDATED = 'user_updated';
+
+    public const USER_DEACTIVATED = 'user_deactivated';
+
+    public const USER_UNCHANGED = 'user_unchanged';
+
+    public const USER_CONFLICT = 'user_conflict';
+
+    public const USER_ERROR = 'user_error';
+
     public const STATUS_LABELS = [
         self::STATUS_CREATED => 'Neu angelegt',
         self::STATUS_UPDATED => 'Ergänzt',
@@ -51,6 +65,12 @@ class PdsAccountImportService
         self::STATUS_INVALID => 'Ohne gültige E-Mail',
         self::STATUS_DUPLICATE => 'E-Mail doppelt in der Liste',
         self::STATUS_DETACHED => 'In pds-admin gekündigt/deaktiviert, Zuordnung gelöst',
+        self::USER_CREATED => 'Mitarbeiter neu angelegt',
+        self::USER_UPDATED => 'Mitarbeiter aktualisiert',
+        self::USER_DEACTIVATED => 'Mitarbeiter deaktiviert (in pds-admin gelöscht)',
+        self::USER_UNCHANGED => 'Mitarbeiter unverändert',
+        self::USER_CONFLICT => 'Mitarbeiter übersprungen (E-Mail anderweitig vergeben)',
+        self::USER_ERROR => 'User nicht abrufbar',
     ];
 
     /**
@@ -283,6 +303,157 @@ class PdsAccountImportService
         ]), fn (Customer $customer) => $agency?->accessibleAccounts()->syncWithoutDetaching([$customer->id])));
 
         return ['status' => self::STATUS_CREATED, 'customer' => $customer];
+    }
+
+    /**
+     * Alle User eines Accounts – auch geloeschte (alle Seiten).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function fetchUsers(int $accountId): array
+    {
+        $users = [];
+        $page = 1;
+
+        do {
+            $response = $this->client()->get("admin/accounts/{$accountId}/users", [
+                'per_page' => self::PER_PAGE,
+                'page' => $page,
+                'status' => 'all',
+            ]);
+
+            $this->ensureSuccessful($response);
+
+            array_push($users, ...($response->json('data') ?? []));
+            $lastPage = (int) $response->json('meta.last_page', 1);
+        } while ($page++ < $lastPage);
+
+        return $users;
+    }
+
+    /**
+     * Gleicht die User des PDS-Accounts eines Kunden mit seinen Mitarbeitern ab:
+     * fehlende anlegen, vorhandene aktualisieren, in pds-admin geloeschte
+     * deaktivieren. Ein User wird per pds-User-ID (legacy_usersweb_id) erkannt,
+     * sonst per E-Mail unter den Mitarbeitern des Kunden (etwa der Inhaber).
+     *
+     * Uebersprungen wird ein User, dessen E-Mail schon ein anderer Kunde oder
+     * ein aktiver Mitarbeiter eines anderen Kunden hat – der Login per E-Mail
+     * waere sonst nicht mehr eindeutig.
+     *
+     * @return array<string, int> Status => Anzahl
+     */
+    public function syncUsers(Customer $customer): array
+    {
+        // Ohne Schnittstelle (CSV-Import) gibt es keine User abzugleichen.
+        if (! $customer->pds_account_id || ! $this->isConfigured()) {
+            return [];
+        }
+
+        try {
+            $users = $this->fetchUsers((int) $customer->pds_account_id);
+        } catch (RuntimeException) {
+            return [self::USER_ERROR => 1];
+        }
+
+        $result = [];
+
+        foreach ($users as $user) {
+            if ($status = $this->syncUser($customer, $user)) {
+                $result[$status] = ($result[$status] ?? 0) + 1;
+            }
+        }
+
+        // Feste Reihenfolge wie in STATUS_LABELS.
+        return array_filter(array_replace(array_fill_keys([
+            self::USER_CREATED, self::USER_UPDATED, self::USER_DEACTIVATED, self::USER_UNCHANGED, self::USER_CONFLICT,
+        ], 0), $result));
+    }
+
+    /**
+     * @param  array<string, mixed>  $user
+     */
+    protected function syncUser(Customer $customer, array $user): ?string
+    {
+        $email = $this->email($user);
+        $deleted = ! empty($user['deleted_at']);
+
+        $employee = Employee::where('legacy_usersweb_id', (int) $user['id'])->first();
+
+        if ($employee && $employee->customer_id !== $customer->id) {
+            return self::USER_CONFLICT;
+        }
+
+        $employee ??= $email === null ? null : Employee::where('customer_id', $customer->id)
+            ->whereNull('legacy_usersweb_id')
+            ->where('email', $email)
+            ->orderBy('id')
+            ->first();
+
+        // Geloeschte User, die es hier nie gab, nicht anlegen; ohne E-Mail kein Login.
+        if (! $employee && ($deleted || $email === null)) {
+            return null;
+        }
+
+        if ($email !== null && $this->emailTakenElsewhere($email, $customer, $employee)) {
+            return self::USER_CONFLICT;
+        }
+
+        $forename = trim((string) ($user['forename'] ?? ''));
+        $surname = trim((string) ($user['surname'] ?? ''));
+        $fallback = trim((string) ($user['realname'] ?? '')) ?: trim((string) ($user['name'] ?? '')) ?: ($email ?? (string) $user['username']);
+
+        $attributes = array_filter([
+            'first_name' => $forename !== '' || $surname !== '' ? $forename : $fallback,
+            'last_name' => $surname,
+            'email' => $email,
+            'phone' => $user['phone'] ?? null,
+            'mobile' => $user['mobile'] ?? null,
+        ], fn ($value) => $value !== null) + [
+            'is_active' => ! $deleted,
+            'active_until' => ! empty($user['access_expires_at']) ? substr((string) $user['access_expires_at'], 0, 10) : null,
+            'legacy_usersweb_id' => (int) $user['id'],
+            'legacy_client_account_id' => (int) ($user['account_id'] ?? $customer->pds_account_id),
+            'legacy_usersweb_username' => $user['username'] ?? null,
+        ];
+
+        if (! $employee) {
+            DB::transaction(function () use ($customer, $attributes) {
+                $employee = Employee::create(['customer_id' => $customer->id, ...$attributes]);
+                $group = EmployeeGroup::where('customer_id', $customer->id)->where('is_system', false)->where('name', 'Mitarbeiter')->first();
+
+                if ($group) {
+                    $employee->groups()->attach($group->id);
+                }
+            });
+
+            return self::USER_CREATED;
+        }
+
+        $wasActive = (bool) $employee->is_active;
+        $employee->fill($attributes);
+
+        if (! $employee->isDirty()) {
+            return self::USER_UNCHANGED;
+        }
+
+        $employee->save();
+
+        return $wasActive && $deleted ? self::USER_DEACTIVATED : self::USER_UPDATED;
+    }
+
+    /**
+     * Hat ein anderer Kunde oder ein aktiver Mitarbeiter eines anderen Kunden
+     * diese E-Mail? Der Kunde selbst (Inhaber) zaehlt nicht.
+     */
+    protected function emailTakenElsewhere(string $email, Customer $customer, ?Employee $employee): bool
+    {
+        return Customer::where('email', $email)->whereKeyNot($customer->id)->exists()
+            || Employee::where('email', $email)
+                ->where('customer_id', '!=', $customer->id)
+                ->where('is_active', true)
+                ->when($employee, fn ($query) => $query->whereKeyNot($employee->id))
+                ->exists();
     }
 
     /**

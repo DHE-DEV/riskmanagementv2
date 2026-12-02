@@ -3,12 +3,13 @@
 namespace App\Livewire\AdminV2\CustomerManagement\Customers;
 
 use App\Models\Employee;
+use App\Services\PdsAccountImportService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Livewire\Attributes\Computed;
 
 /**
  * Tab „Mitarbeiter“: Mitarbeiter-Zugaenge, die der Kunde selbst angelegt hat
- * (Einstellungen › Benutzerverwaltung) – nur zur Ansicht.
+ * (Einstellungen › Benutzerverwaltung) bzw. die aus pds-admin abgeglichenen User.
  */
 trait ListsCustomerEmployees
 {
@@ -51,6 +52,26 @@ trait ListsCustomerEmployees
         };
 
         return $this->paginateWithinRange($query->orderBy('last_name')->orderBy('first_name')->orderBy('id'), self::EMPLOYEES_PER_PAGE, 'employeesPage');
+    }
+
+    /**
+     * Die User des PDS-Accounts als Mitarbeiter abgleichen – wie beim Import
+     * der Unteraccounts.
+     */
+    public function syncPdsUsers(PdsAccountImportService $service): void
+    {
+        if (! $this->customer->pds_account_id) {
+            $this->dispatch('adminv2-toast', message: 'Der Kunde hat keine PDS Account-ID.');
+
+            return;
+        }
+
+        $result = $service->syncUsers($this->customer);
+        unset($this->employees, $this->employeeCount);
+
+        $this->dispatch('adminv2-toast', message: $result === []
+            ? 'In pds-admin sind keine User hinterlegt.'
+            : collect($result)->map(fn (int $count, string $status) => PdsAccountImportService::STATUS_LABELS[$status].": {$count}")->implode(', '));
     }
 
     #[Computed]

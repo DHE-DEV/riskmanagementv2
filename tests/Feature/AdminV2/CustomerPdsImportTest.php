@@ -4,6 +4,7 @@ use App\Jobs\ImportPdsChildren;
 use App\Livewire\AdminV2\CustomerManagement\Customers\PdsChildrenImport;
 use App\Livewire\AdminV2\CustomerManagement\Customers\PdsImport;
 use App\Models\Customer;
+use App\Models\Employee;
 use App\Models\User;
 use App\Notifications\PdsChildrenImportCompleted;
 use App\Services\PdsAccountImportService;
@@ -49,9 +50,17 @@ function pdsAccount(int $id, array $attributes = []): array
     ], $attributes);
 }
 
-function fakePds(array $parent, array $children): void
+/**
+ * @param  array<int, list<array<string, mixed>>>  $users  PDS Account-ID => User
+ */
+function fakePds(array $parent, array $children, array $users = []): void
 {
     Http::fake([
+        'pds.test/api/v2/__internal/admin/accounts/*/users*' => function (Request $request) use ($users) {
+            preg_match('#accounts/(\d+)/users#', $request->url(), $match);
+
+            return Http::response(['data' => $users[(int) $match[1]] ?? [], 'meta' => ['last_page' => 1]]);
+        },
         "pds.test/api/v2/__internal/admin/accounts/{$parent['id']}/children*" => function (Request $request) use ($children) {
             $page = (int) ($request->data()['page'] ?? 1);
             $chunks = array_chunk($children, 2) ?: [[]];
@@ -651,14 +660,12 @@ it('importiert nachts die Unteraccounts aller Hauptaccounts wie der manuelle Imp
     Http::assertNotSent(fn (Request $request) => str_contains($request->url(), 'accounts/4000'));
     Notification::assertNothingSent();
 
-    // Zweite Nacht: nichts mehr zu tun, kein neuer Import.
-    Queue::fake();
-
+    // Zweite Nacht: keine neuen Unteraccounts; der Lauf gleicht trotzdem die User ab.
     $this->artisan('pds:import-children')
         ->expectsOutputToContain('Schon vorhanden: 3')
         ->assertSuccessful();
 
-    Queue::assertNothingPushed();
+    expect(Customer::where('assign_to', $agency->id)->count())->toBe(3);
 });
 
 it('löst nachts die Zuordnung in pds-admin gekündigter bzw. deaktivierter Unteraccounts', function () {
@@ -696,4 +703,77 @@ it('löst nachts die Zuordnung in pds-admin gekündigter bzw. deaktivierter Unte
         ->and(Customer::where('email', 'agentur3@solamento.test')->value('assign_to'))->toBe($agency->id)
         ->and($agency->accessibleAccounts()->pluck('customers.id')->sort()->values()->all())
         ->toBe(collect([$sameEmail->id, $missing->id, Customer::where('email', 'agentur3@solamento.test')->value('id')])->sort()->values()->all());
+});
+
+function pdsUser(int $id, int $accountId, array $attributes = []): array
+{
+    return array_merge([
+        'id' => $id,
+        'account_id' => $accountId,
+        'username' => "user{$id}",
+        'email' => "user{$id}@solamento.test",
+        'forename' => 'Lisa',
+        'surname' => "Nitsch {$id}",
+        'phone' => '+49 2',
+        'mobile' => null,
+        'access_expires_at' => null,
+        'deleted_at' => null,
+    ], $attributes);
+}
+
+it('gleicht die User eines Büros aus pds-admin als Mitarbeiter ab', function () {
+    $office = Customer::factory()->create(['email' => 'buero@login.test', 'name' => 'Büro Inhaber', 'pds_account_id' => 3145]);
+    $owner = Employee::where('customer_id', $office->id)->sole();
+    $gone = Employee::create(['customer_id' => $office->id, 'first_name' => 'Alt', 'last_name' => 'User', 'email' => 'alt@solamento.test', 'is_active' => true, 'legacy_usersweb_id' => 12]);
+    Customer::factory()->create(['email' => 'vergeben@solamento.test']);
+
+    fakePds(pdsAccount(3145), [], [3145 => [
+        pdsUser(10, 3145, ['email' => 'BUERO@login.test', 'forename' => 'Ina', 'surname' => 'Haber']),
+        pdsUser(11, 3145, ['access_expires_at' => '2027-03-31T00:00:00.000000Z']),
+        pdsUser(12, 3145, ['email' => 'alt@solamento.test', 'deleted_at' => '2026-11-01T00:00:00.000000Z']),
+        pdsUser(13, 3145, ['deleted_at' => '2026-11-01T00:00:00.000000Z']),
+        pdsUser(14, 3145, ['email' => 'vergeben@solamento.test']),
+    ]]);
+
+    Livewire::actingAs(pdsImportAdmin())
+        ->test(\App\Livewire\AdminV2\CustomerManagement\Customers\Editor::class, ['customer' => $office->id])
+        ->set('tab', 'employees')
+        ->assertSee('User aus pds-admin abgleichen')
+        ->call('syncPdsUsers')
+        ->assertDispatched('adminv2-toast', message: 'Mitarbeiter neu angelegt: 1, Mitarbeiter aktualisiert: 1, Mitarbeiter deaktiviert (in pds-admin gelöscht): 1, Mitarbeiter übersprungen (E-Mail anderweitig vergeben): 1');
+
+    // Der Inhaber ist der User mit der Account-E-Mail.
+    expect($owner->fresh())->legacy_usersweb_id->toBe(10)->first_name->toBe('Ina')->last_name->toBe('Haber')
+        ->and($gone->fresh()->is_active)->toBeFalse();
+
+    $new = Employee::where('legacy_usersweb_id', 11)->sole();
+    expect($new)->customer_id->toBe($office->id)->email->toBe('user11@solamento.test')->last_name->toBe('Nitsch 11')
+        ->and($new->active_until->toDateString())->toBe('2027-03-31')
+        ->and($new->groups()->pluck('name')->all())->toBe(['Mitarbeiter'])
+        ->and(Employee::where('legacy_usersweb_id', 13)->exists())->toBeFalse()
+        ->and(Employee::where('customer_id', $office->id)->where('email', 'vergeben@solamento.test')->exists())->toBeFalse();
+
+    // Zweiter Abgleich: nichts mehr zu tun.
+    expect(app(PdsAccountImportService::class)->syncUsers($office->fresh()))
+        ->toBe([PdsAccountImportService::USER_UNCHANGED => 3, PdsAccountImportService::USER_CONFLICT => 1]);
+});
+
+it('gleicht beim Import der Unteraccounts auch die User der Büros und des Hauptaccounts ab', function () {
+    $agency = Customer::factory()->create(['email' => 'zentrale@login.test', 'pds_account_id' => 3145]);
+    Customer::factory()->create(['email' => 'agentur1@solamento.test', 'pds_account_id' => 1, 'assign_to' => $agency->id]);
+
+    fakePds(pdsAccount(3145), [pdsAccount(1), pdsAccount(2)], [
+        3145 => [pdsUser(30, 3145)],
+        1 => [pdsUser(31, 1), pdsUser(32, 1)],
+        2 => [pdsUser(33, 2)],
+    ]);
+
+    // Nachtlauf: auch ohne neue Unteraccounts kommen neue User dazu.
+    $this->artisan('pds:import-children')->expectsOutputToContain('Import gestartet')->assertSuccessful();
+
+    $office2 = Customer::where('pds_account_id', 2)->sole();
+
+    expect(Employee::where('legacy_usersweb_id', 30)->value('customer_id'))->toBe($agency->id)
+        ->and(Employee::whereIn('legacy_usersweb_id', [31, 32])->pluck('customer_id')->unique()->all())->toBe([Customer::where('pds_account_id', 1)->value('id')])
+        ->and(Employee::where('legacy_usersweb_id', 33)->value('customer_id'))->toBe($office2->id);
 });

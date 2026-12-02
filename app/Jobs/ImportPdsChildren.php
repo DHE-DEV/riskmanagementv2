@@ -192,7 +192,15 @@ class ImportPdsChildren implements ShouldQueue
                 return;
             }
 
-            $status ??= $service->import($child, $agency)['status'];
+            if ($status === null) {
+                ['status' => $status, 'customer' => $customer] = $service->import($child, $agency);
+
+                // Wie beim Buero selbst: seine User aus pds-admin als Mitarbeiter.
+                if ($customer) {
+                    $progress['result'] = self::add($progress['result'], $service->syncUsers($customer));
+                }
+            }
+
             $progress['result'][$status] = ($progress['result'][$status] ?? 0) + 1;
             $progress['done']++;
 
@@ -209,6 +217,20 @@ class ImportPdsChildren implements ShouldQueue
         }
 
         $this->finish($progress);
+    }
+
+    /**
+     * @param  array<string, int>  $result
+     * @param  array<string, int>  $counts
+     * @return array<string, int>
+     */
+    protected static function add(array $result, array $counts): array
+    {
+        foreach ($counts as $status => $count) {
+            $result[$status] = ($result[$status] ?? 0) + $count;
+        }
+
+        return $result;
     }
 
     public function failed(?Throwable $exception): void
@@ -235,6 +257,11 @@ class ImportPdsChildren implements ShouldQueue
      */
     protected function finish(array $progress, ?string $error = null): void
     {
+        // Zum Schluss die User des Hauptaccounts selbst.
+        if ($error === null && ($agency = Customer::find($this->agencyId))) {
+            $progress['result'] = self::add($progress['result'], app(PdsAccountImportService::class)->syncUsers($agency));
+        }
+
         $this->store($progress, true, $error);
         Cache::forget(self::queueKey($this->runKey));
 

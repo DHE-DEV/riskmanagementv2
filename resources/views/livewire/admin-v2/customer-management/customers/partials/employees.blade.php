@@ -1,11 +1,14 @@
-{{-- Tab „Mitarbeiter“: Zugaenge, die der Kunde selbst angelegt hat (nur Ansicht) --}}
+{{-- Tab „Mitarbeiter“: Zugaenge des Kunden und seine User aus pds-admin --}}
 @php
     $employees = $this->employees;
 @endphp
 
 <div class="flex flex-col gap-4">
-    <x-adminv2.card heading="Mitarbeiter" :description="$this->employeeCount.' '.($this->employeeCount === 1 ? 'Zugang' : 'Zugänge').', die der Kunde unter Einstellungen › Benutzerverwaltung angelegt hat.'" flush>
+    <x-adminv2.card heading="Mitarbeiter" :description="$this->employeeCount.' '.($this->employeeCount === 1 ? 'Zugang' : 'Zugänge').', die der Kunde unter Einstellungen › Benutzerverwaltung angelegt hat oder die aus pds-admin übernommen wurden.'" flush>
         <div class="flex flex-wrap items-center gap-3 px-5 py-4">
+            @if ($this->customer->pds_account_id)
+                <flux:button wire:click="syncPdsUsers" size="sm" icon="arrow-path" wire:loading.attr="disabled" wire:target="syncPdsUsers">User aus pds-admin abgleichen</flux:button>
+            @endif
             <div class="min-w-56 flex-1">
                 <flux:input wire:model.live.debounce.300ms="employeeSearch" size="sm" icon="magnifying-glass" placeholder="Name, E-Mail, Position oder Personalnummer …" aria-label="Mitarbeiter durchsuchen" clearable />
             </div>

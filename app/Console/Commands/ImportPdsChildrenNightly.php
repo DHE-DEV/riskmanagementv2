@@ -22,6 +22,9 @@ use RuntimeException;
  * (assign_to leer, kein Account-Zugriff mehr) – sie erben dann keine Freigaben
  * mehr. Ein Account, der nur fehlt, bleibt zugeordnet.
  *
+ * Der Import gleicht auch die User jedes Bueros und des Hauptaccounts als
+ * Mitarbeiter ab – deshalb laeuft er jede Nacht, auch ohne neue Unteraccounts.
+ *
  *   php artisan pds:import-children --dry-run          (nur pruefen)
  *   php artisan pds:import-children --customer=1198    (nur dieser Kunde)
  */
@@ -86,12 +89,9 @@ class ImportPdsChildrenNightly extends Command
                 $plan[$status] = ($plan[$status] ?? 0) + 1;
             }
 
-            $open = count($children) - ($plan[PdsAccountImportService::STATUS_UNCHANGED] ?? 0)
-                - ($plan[PdsAccountImportService::STATUS_INVALID] ?? 0) - ($plan[PdsAccountImportService::STATUS_DUPLICATE] ?? 0);
             $summary = collect($plan)->map(fn (int $count, string $status) => (PdsAccountImportService::STATUS_LABELS[$status] ?? $status).": {$count}")->implode(', ');
 
-            // Nichts zu tun: kein Job, keine Last.
-            if ($dryRun || $open === 0) {
+            if ($dryRun) {
                 $this->line("{$label}: ".count($children)." Unteraccounts – {$summary}");
 
                 continue;
