@@ -506,3 +506,21 @@ test('als Doppel gelöschter Kunde wird beim Login nicht wiederhergestellt, der 
     expect(auth('customer')->id())->toBe($office->id)
         ->and($duplicate->fresh()->trashed())->toBeTrue();
 });
+
+test('Login setzt die E-Mail des Kunden auf die Account-E-Mail, nicht auf den Username', function () {
+    config(['services.sso.driver' => 'laravelpassport']);
+
+    $customer = Customer::factory()->create(['email' => 'jasper@example.de', 'provider' => 'laravelpassport', 'provider_id' => 'lp-acc']);
+
+    $ssoUser = fakeSsoUser('lp-acc', 'jasper@example.de');
+    $ssoUser->setRaw(['id' => 'lp-acc', 'email' => 'jasper@example.de', 'username' => 'jasper@example.de', 'account_id' => 23058, 'account' => ['id' => 23058, 'email' => 'jasper@example.nl']]);
+
+    $provider = Mockery::mock();
+    $provider->shouldReceive('user')->once()->andReturn($ssoUser);
+    Socialite::shouldReceive('driver')->with('laravelpassport')->andReturn($provider);
+
+    $this->get('/auth/callback')->assertRedirect('/customer/dashboard');
+
+    expect(auth('customer')->id())->toBe($customer->id)
+        ->and($customer->fresh()->email)->toBe('jasper@example.nl');
+});

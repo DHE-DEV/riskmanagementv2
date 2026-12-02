@@ -294,11 +294,20 @@ class PdsAccountImportService
             }
 
             // Account-Daten aus pds-admin aktuell halten (z. B. eine geaenderte
-            // Account-E-Mail) – die Login-E-Mail des Kunden bleibt unberuehrt.
+            // Account-E-Mail).
             foreach ($this->accountFields($account) as $field => $value) {
                 if ($value !== null && (string) $customer->{$field} !== (string) $value) {
                     $changes[$field] = $value;
                 }
+            }
+
+            // Die E-Mail des Kunden folgt der Account-E-Mail – nur, wenn kein
+            // anderer Kunde sie hat (der Login per E-Mail bliebe sonst mehrdeutig).
+            $accountEmail = $this->email($account);
+
+            if ($accountEmail !== null && strcasecmp($accountEmail, (string) $customer->email) !== 0
+                && ! Customer::withTrashed()->where('email', $accountEmail)->whereKeyNot($customer->id)->exists()) {
+                $changes['email'] = $accountEmail;
             }
 
             if ($agency && $customer->id !== $agency->id && (int) $customer->assign_to !== $agency->id) {

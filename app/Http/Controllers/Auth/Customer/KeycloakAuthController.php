@@ -350,7 +350,14 @@ class KeycloakAuthController extends Controller
             if ($ssoName !== null) {
                 $updateData['name'] = $ssoName;
             }
-            if ($email) {
+            // E-Mail des Kunden = Account-E-Mail aus pds-admin (wie beim Abgleich
+            // der Unteraccounts); der Anbieter liefert als Login-E-Mail nur den
+            // Username des Users. Ohne Account-E-Mail bleibt es bei der Login-E-Mail.
+            $accountEmail = filter_var(trim((string) data_get($raw, 'account.email')), FILTER_VALIDATE_EMAIL) ?: null;
+
+            if ($accountEmail && ! Customer::where('email', $accountEmail)->whereKeyNot($customer->id)->exists()) {
+                $updateData['email'] = strtolower($accountEmail);
+            } elseif ($email) {
                 $updateData['email'] = $email;
             }
             // Rohwerte des userinfo-Response zusaetzlich 1:1 in dedizierten Spalten
