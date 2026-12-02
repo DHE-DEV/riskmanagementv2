@@ -154,6 +154,8 @@ trait ListsCustomerEmployees
     {
         return Employee::query()
             ->where('customer_id', $this->customer->id)
-            ->whereDoesntHave('groups', fn ($query) => $query->where('is_system', true));
+            // Nur „Administratoren“: aeltere Kunden haben auch eine als System
+            // markierte Gruppe „Mitarbeiter“ – deren Mitglieder bleiben sichtbar.
+            ->whereDoesntHave('groups', fn ($query) => $query->where('is_system', true)->where('name', 'Administratoren'));
     }
 }

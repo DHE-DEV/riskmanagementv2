@@ -943,6 +943,9 @@ it('zeigt die Mitarbeiter-Zugaenge des Kunden in einem eigenen Tab', function ()
     \App\Models\Employee::create(['customer_id' => $customer->id, 'first_name' => 'Anna', 'last_name' => 'Aktiv', 'email' => 'anna@berg.test', 'position' => 'Reiseberaterin', 'is_active' => true]);
     \App\Models\Employee::create(['customer_id' => $customer->id, 'first_name' => 'Ina', 'last_name' => 'Inaktiv', 'email' => 'ina@berg.test', 'is_active' => true, 'active_until' => '2026-01-31']);
     \App\Models\Employee::create(['customer_id' => $other->id, 'first_name' => 'Fremd', 'last_name' => 'Person', 'email' => 'fremd@berg.test', 'is_active' => true]);
+    // Aeltere Kunden: auch „Mitarbeiter“ als System-Gruppe – bleibt sichtbar.
+    $legacyGroup = \App\Models\EmployeeGroup::create(['customer_id' => $customer->id, 'name' => 'Mitarbeiter', 'is_system' => true]);
+    \App\Models\Employee::where('email', 'anna@berg.test')->sole()->groups()->attach($legacyGroup->id);
 
     $editor = Livewire::test(Editor::class, ['customer' => $customer->id])
         ->call('showTab', 'employees')
