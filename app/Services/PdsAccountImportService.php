@@ -288,6 +288,14 @@ class PdsAccountImportService
                 $changes['pds_account_id'] = (int) $account['id'];
             }
 
+            // Account-Daten aus pds-admin aktuell halten (z. B. eine geaenderte
+            // Account-E-Mail) – die Login-E-Mail des Kunden bleibt unberuehrt.
+            foreach ($this->accountFields($account) as $field => $value) {
+                if ($value !== null && (string) $customer->{$field} !== (string) $value) {
+                    $changes[$field] = $value;
+                }
+            }
+
             if ($agency && $customer->id !== $agency->id && (int) $customer->assign_to !== $agency->id) {
                 $previousAgencyId = $customer->assign_to;
                 $changes['assign_to'] = $agency->id;
@@ -566,6 +574,28 @@ class PdsAccountImportService
                 ->where('is_active', true)
                 ->when($employee, fn ($query) => $query->whereKeyNot($employee->id))
                 ->exists();
+    }
+
+    /**
+     * Die pds_account_*-Felder eines Kunden aus einem pds-admin-Account.
+     *
+     * @param  array<string, mixed>  $account
+     * @return array<string, mixed>
+     */
+    protected function accountFields(array $account): array
+    {
+        return [
+            'pds_account_name' => $account['name'] ?? null,
+            'pds_account_first_name' => $account['first_name'] ?? null,
+            'pds_account_last_name' => $account['last_name'] ?? null,
+            'pds_account_email' => $this->email($account),
+            'pds_account_phone' => $account['phone'] ?? null,
+            'pds_account_address_line_1' => $account['address_line_1'] ?? null,
+            'pds_account_zip_code' => $account['zip_code'] ?? null,
+            'pds_account_city' => $account['city'] ?? null,
+            'pds_account_state' => $account['state'] ?? null,
+            'pds_account_country' => self::COUNTRY_CODES[(int) ($account['country_id'] ?? 0)] ?? null,
+        ];
     }
 
     /**

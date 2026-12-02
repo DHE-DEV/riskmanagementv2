@@ -885,3 +885,25 @@ it('importiert ohne zu löschen, wenn die Rückfrage verneint wird', function ()
     expect($duplicate->fresh()->trashed())->toBeFalse()
         ->and(Employee::where('legacy_usersweb_id', 11)->exists())->toBeFalse();
 });
+
+it('übernimmt beim Abgleich die geänderte Account-E-Mail aus pds-admin, die Login-E-Mail bleibt', function () {
+    $agency = Customer::factory()->create(['email' => 'zentrale@login.test', 'pds_account_id' => 3145]);
+    $office = Customer::factory()->create([
+        'email' => 'jasper@login.de', 'pds_account_id' => 1, 'pds_account_email' => 'jasper@login.de', 'assign_to' => $agency->id,
+    ]);
+    $agency->accessibleAccounts()->sync([$office->id]);
+    fakePds(pdsAccount(3145), [pdsAccount(1, ['email' => 'jasper@login.eu'])]);
+
+    $this->artisan('pds:import-children')->expectsOutputToContain('Ergänzt: 1')->assertSuccessful();
+
+    expect($office->fresh())->pds_account_email->toBe('jasper@login.eu')->email->toBe('jasper@login.de');
+
+    $this->actingAs(pdsImportAdmin());
+    Livewire::test(\App\Livewire\AdminV2\CustomerManagement\Customers\Editor::class, ['customer' => $agency->id])
+        ->set('tab', 'sub-accounts')
+        ->assertSeeText('jasper@login.eu')
+        ->assertSeeText('Login: jasper@login.de');
+
+    Livewire::test(\App\Livewire\AdminV2\CustomerManagement\Customers\Editor::class, ['customer' => $office->id])
+        ->assertSeeText('Account-E-Mail (pds-admin): jasper@login.eu');
+});

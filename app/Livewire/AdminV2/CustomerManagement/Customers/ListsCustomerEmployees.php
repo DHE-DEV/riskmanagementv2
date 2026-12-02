@@ -6,6 +6,7 @@ use App\Models\Customer;
 use App\Models\Employee;
 use App\Services\PdsAccountImportService;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Builder;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use RuntimeException;
@@ -146,16 +147,10 @@ trait ListsCustomerEmployees
     }
 
     /**
-     * Mitarbeiter des Kunden ohne die Administratoren (automatisch angelegter
-     * Inhaber-Eintrag, Systemgruppe „Administratoren“) – der Kunde selbst
-     * steht ohnehin oben auf der Seite.
+     * Alle Mitarbeiter des Kunden – auch der Inhaber (Administratoren).
      */
-    protected function employeeQuery(): \Illuminate\Database\Eloquent\Builder
+    protected function employeeQuery(): Builder
     {
-        return Employee::query()
-            ->where('customer_id', $this->customer->id)
-            // Nur „Administratoren“: aeltere Kunden haben auch eine als System
-            // markierte Gruppe „Mitarbeiter“ – deren Mitglieder bleiben sichtbar.
-            ->whereDoesntHave('groups', fn ($query) => $query->where('is_system', true)->where('name', 'Administratoren'));
+        return Employee::query()->where('customer_id', $this->customer->id);
     }
 }

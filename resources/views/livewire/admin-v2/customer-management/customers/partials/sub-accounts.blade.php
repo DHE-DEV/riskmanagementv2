@@ -101,8 +101,12 @@
                             <x-adminv2.master-data.card-row icon="map-pin" label="PLZ und Stadt">
                                 {{ trim($account->company_postal_code.' '.$account->company_city) ?: '–' }}
                             </x-adminv2.master-data.card-row>
+                            {{-- Account-E-Mail aus pds-admin; die Login-E-Mail nur, wenn sie abweicht --}}
                             <x-adminv2.master-data.card-row icon="envelope" label="E-Mail">
-                                <span class="block truncate">{{ $account->email ?: '–' }}</span>
+                                <span class="block truncate">{{ ($account->pds_account_email ?: $account->email) ?: '–' }}</span>
+                                @if ($account->pds_account_email && $account->email && strcasecmp($account->pds_account_email, $account->email) !== 0)
+                                    <span class="block truncate text-xs text-zinc-500">Login: {{ $account->email }}</span>
+                                @endif
                             </x-adminv2.master-data.card-row>
                             <x-adminv2.master-data.card-row icon="calendar" label="Angelegt">
                                 Angelegt {{ $account->created_at?->format('d.m.Y') ?? '–' }}

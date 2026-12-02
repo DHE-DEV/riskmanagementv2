@@ -23,6 +23,9 @@
                         <flux:subheading>
                             {{ $customer->email }}
                             @if ($customer->app_code) <span class="text-zinc-400">·</span> App-Code <span class="font-mono">{{ $customer->app_code }}</span> @endif
+                            @if ($customer->pds_account_email && strcasecmp($customer->pds_account_email, (string) $customer->email) !== 0)
+                                <span class="block">Account-E-Mail (pds-admin): {{ $customer->pds_account_email }} – oben die Login-E-Mail</span>
+                            @endif
                         </flux:subheading>
                     </div>
 
