@@ -106,16 +106,24 @@ it('nutzt die Account-ID aus dem Token, wenn sie am Kunden fehlt', function () {
     expect(preauthOverrideValue($customer))->toBeTrue();
 });
 
-it('vermerkt wann eine Vormerkung eingeloest wurde', function () {
+it('loescht eine Vormerkung, sobald sie eingeloest ist', function () {
     preauthService()->record(PREAUTH_TRAVEL_ALERT, [20034]);
 
     $customer = preauthCustomer(20034);
     preauthService()->applyForCustomer($customer);
 
-    $preauthorization = CustomerFeaturePreauthorization::where('pds_account_id', 20034)->first();
+    expect(CustomerFeaturePreauthorization::where('pds_account_id', 20034)->exists())->toBeFalse()
+        ->and(preauthOverrideValue($customer))->toBeTrue();
+});
 
-    expect($preauthorization->applied_at)->not->toBeNull();
-    expect($preauthorization->applied_customer_id)->toBe($customer->id);
+it('behaelt eine Vormerkung, die wegen eines gesetzten Werts nicht eingeloest wird', function () {
+    preauthService()->record(PREAUTH_TRAVEL_ALERT, [20033]);
+
+    $customer = preauthCustomer(20033);
+    CustomerFeatureOverride::create(['customer_id' => $customer->id, PREAUTH_TRAVEL_ALERT => false]);
+
+    expect(preauthService()->applyForCustomer($customer))->toBe([])
+        ->and(CustomerFeaturePreauthorization::where('pds_account_id', 20033)->exists())->toBeTrue();
 });
 
 it('wendet Vormerkungen auf bereits bestehende Kunden an', function () {
@@ -155,4 +163,6 @@ it('schaltet alle Kunden eines Accounts frei', function () {
 
     expect(preauthOverrideValue($company))->toBeTrue();
     expect(preauthOverrideValue($employee))->toBeTrue();
+    // Erst nach allen Konten des Accounts geloescht.
+    expect(CustomerFeaturePreauthorization::where('pds_account_id', 20040)->exists())->toBeFalse();
 });

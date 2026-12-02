@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Customer;
+use App\Models\CustomerFeaturePreauthorization;
 use App\Models\Employee;
 use App\Models\EmployeeGroup;
 use Illuminate\Database\Eloquent\Collection;
@@ -11,6 +12,7 @@ use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use RuntimeException;
 
@@ -57,6 +59,8 @@ class PdsAccountImportService
 
     public const USER_ERROR = 'user_error';
 
+    public const PREAUTH_DELETED = 'preauth_deleted';
+
     public const STATUS_LABELS = [
         self::STATUS_CREATED => 'Neu angelegt',
         self::STATUS_UPDATED => 'Ergänzt',
@@ -72,6 +76,7 @@ class PdsAccountImportService
         self::USER_UNCHANGED => 'Mitarbeiter unverändert',
         self::USER_CONFLICT => 'Mitarbeiter übersprungen (E-Mail anderweitig vergeben)',
         self::USER_ERROR => 'User nicht abrufbar',
+        self::PREAUTH_DELETED => 'Feature-Vormerkungen gelöscht (Vererbung an)',
     ];
 
     /**
@@ -574,6 +579,40 @@ class PdsAccountImportService
                 ->where('is_active', true)
                 ->when($employee, fn ($query) => $query->whereKeyNot($employee->id))
                 ->exists();
+    }
+
+    /**
+     * Offene Feature-Vormerkungen eines Bueros loeschen, deren Feature es von
+     * seiner Zentrale erbt („An Unteraccounts vererben“) – sonst wuerde der
+     * naechste Login sie als eigene Einstellung setzen und die Vererbung
+     * aushebeln. Bereits eingeloeste Vormerkungen bleiben als Verlauf stehen.
+     */
+    public function deleteInheritedPreauthorizations(Customer $office, Customer $agency): int
+    {
+        if (! $office->pds_account_id || (int) $office->assign_to !== $agency->id) {
+            return 0;
+        }
+
+        $features = app(CustomerFeatureService::class);
+        $deleted = 0;
+
+        foreach (CustomerFeaturePreauthorization::query()->pending()->where('pds_account_id', $office->pds_account_id)->get() as $preauthorization) {
+            if ($features->inheritsFromAgency($agency->id, $preauthorization->feature_key)) {
+                $preauthorization->delete();
+                $deleted++;
+            }
+        }
+
+        if ($deleted > 0) {
+            Log::info('PDS-Abgleich: Feature-Vormerkungen geloescht, Feature wird von der Zentrale geerbt', [
+                'customer_id' => $office->id,
+                'agency_id' => $agency->id,
+                'pds_account_id' => $office->pds_account_id,
+                'deleted' => $deleted,
+            ]);
+        }
+
+        return $deleted;
     }
 
     /**

@@ -2,7 +2,6 @@
     $rows = $this->rows;
     $labels = $this->featureLabels();
     $openCount = $this->openCount;
-    $searching = trim($search) !== '';
     $selectedCount = count($selected);
     $pageIds = $rows->getCollection()->map(fn ($row) => (string) $row->id)->all();
     $pageSelected = $pageIds !== [] && array_diff($pageIds, $selected) === [];
@@ -41,14 +40,6 @@
                 <flux:select.option value="no">Nur Sperren</flux:select.option>
             </flux:select>
         </div>
-        <div class="w-52">
-            {{-- Eine Suche gilt fuer alle Vormerkungen; die Auswahl ruht solange. --}}
-            <flux:select wire:model.live="status" aria-label="Eingelöst" :disabled="$searching" :title="$searching ? 'Die Suche berücksichtigt offene und eingelöste Vormerkungen.' : null">
-                <flux:select.option value="open">Nur offene</flux:select.option>
-                <flux:select.option value="applied">Nur eingelöste</flux:select.option>
-                <flux:select.option value="all">Offene und eingelöste</flux:select.option>
-            </flux:select>
-        </div>
         <flux:checkbox wire:model.live="withoutAccount" label="Ohne Kundenkonto" />
         @if ($this->hasFilters())
             <flux:button variant="ghost" icon="x-mark" wire:click="resetFilters">Zurücksetzen</flux:button>
@@ -66,21 +57,10 @@
                     <span class="flex size-12 items-center justify-center rounded-2xl bg-zinc-100 text-zinc-500 dark:bg-zinc-800">
                         <flux:icon.bookmark class="size-6" />
                     </span>
-                    @if ($this->appliedCount > 0)
-                        {{-- Nichts mehr offen: die eingeloesten stehen beim Oeffnen nicht in der Liste. --}}
-                        <div>
-                            <p class="text-sm font-medium text-zinc-900 dark:text-white">Keine offenen Vormerkungen</p>
-                            <p class="mt-1 text-sm text-zinc-500">
-                                {{ $this->appliedCount === 1 ? 'Die einzige Vormerkung ist bereits eingelöst.' : 'Alle '.number_format($this->appliedCount, 0, ',', '.').' Vormerkungen sind bereits eingelöst.' }}
-                            </p>
-                        </div>
-                        <flux:button size="sm" icon="eye" wire:click="$set('status', 'applied')">Eingelöste anzeigen</flux:button>
-                    @else
-                        <div>
-                            <p class="text-sm font-medium text-zinc-900 dark:text-white">Keine Vormerkungen</p>
-                            <p class="mt-1 text-sm text-zinc-500">Über „IDs importieren“ lassen sich ganze Account-Listen auf einmal vormerken.</p>
-                        </div>
-                    @endif
+                    <div>
+                        <p class="text-sm font-medium text-zinc-900 dark:text-white">Keine offenen Vormerkungen</p>
+                        <p class="mt-1 text-sm text-zinc-500">Eingelöste Vormerkungen werden gelöscht. Über „IDs importieren“ lassen sich ganze Account-Listen auf einmal vormerken.</p>
+                    </div>
                 </div>
             @endif
         </x-adminv2.card>
@@ -158,11 +138,6 @@
                         @else
                             <flux:badge size="sm" color="red" icon="no-symbol" inset="top bottom">Sperren</flux:badge>
                         @endif
-                        @if ($row->applied_at)
-                            <flux:badge size="sm" color="green" inset="top bottom">eingelöst</flux:badge>
-                        @else
-                            <flux:badge size="sm" color="amber" inset="top bottom">offen</flux:badge>
-                        @endif
                     </div>
 
                     <dl class="mt-3 flex flex-col gap-1.5 text-sm text-zinc-600 dark:text-zinc-400">
@@ -175,13 +150,6 @@
                                 @if ($row->customers_count > 3) <span class="text-zinc-500">und {{ $row->customers_count - 3 }} weitere</span> @endif
                             @else
                                 Konten: noch keins
-                            @endif
-                        </x-adminv2.master-data.card-row>
-                        <x-adminv2.master-data.card-row icon="bolt" label="Eingelöst">
-                            @if ($row->applied_at)
-                                <span class="tabular-nums">Eingelöst {{ $row->applied_at->format('d.m.Y H:i') }}</span>
-                            @else
-                                <span class="text-amber-700 dark:text-amber-400">Eingelöst: offen</span>
                             @endif
                         </x-adminv2.master-data.card-row>
                         <x-adminv2.master-data.card-row icon="chat-bubble-left" label="Notiz">

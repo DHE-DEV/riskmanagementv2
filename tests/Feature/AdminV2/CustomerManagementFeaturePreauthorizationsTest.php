@@ -39,14 +39,15 @@ it('zeigt die Liste mit Suche, Filtern und Sortierung', function () {
 
     $this->get(route('adminv2.customer-management.feature-preauthorizations.index'))
         ->assertOk()
-        ->assertSee('Keine Vormerkungen')
+        ->assertSee('Keine offenen Vormerkungen')
+        ->assertSee('Eingelöste Vormerkungen werden gelöscht.')
         ->assertSee('IDs importieren');
 
     preauthorizedCustomer(11111, ['company_name' => 'Reisebüro Sonnenschein']);
 
     preauthorization(11111, ['note' => 'Liste August']);
     preauthorization(22222, ['feature_key' => 'navigation_cruise_enabled', 'enabled' => false]);
-    preauthorization(33333, ['applied_at' => now(), 'applied_customer_id' => 1]);
+    preauthorization(33333);
 
     $this->get(route('adminv2.customer-management.feature-preauthorizations.index'))
         ->assertOk()
@@ -55,19 +56,14 @@ it('zeigt die Liste mit Suche, Filtern und Sortierung', function () {
         ->assertSee('Kreuzfahrten')
         ->assertSee('Liste August')
         ->assertSee('Reisebüro Sonnenschein')
-        ->assertSee('2 offen');
+        ->assertSee('3 offen');
 
     Livewire::test(Index::class)
-        // Vorgabe: nur offene – eingeloeste stehen beim Oeffnen nicht in der Liste.
-        ->assertSet('status', 'open')
-        ->assertSee(['11111', '22222'])->assertDontSee('33333')
-        // Suche nach der Account-ID – sie findet auch eingeloeste.
+        ->assertSee(['11111', '22222', '33333'])
+        // Suche nach der Account-ID
         ->set('search', '222')
         ->assertSee('22222')->assertDontSee('11111')
-        ->set('search', '333')
-        ->assertSee('33333')->assertDontSee('11111')
         ->call('resetFilters')
-        ->assertDontSee('33333')
         // Feature
         ->set('feature', 'navigation_cruise_enabled')
         ->assertSee('22222')->assertDontSee('33333')
@@ -78,22 +74,13 @@ it('zeigt die Liste mit Suche, Filtern und Sortierung', function () {
         ->set('enabled', 'yes')
         ->assertSee('11111')->assertDontSee('22222')
         ->set('enabled', '')
-        // Eingeloeste bzw. alle
-        ->set('status', 'applied')
-        ->assertSee('33333')->assertDontSee('11111')
-        ->set('status', 'all')
-        ->assertSee(['11111', '33333'])
-        ->set('status', 'open')
         // Ohne Kundenkonto
         ->set('withoutAccount', true)
         ->assertSee('22222')->assertDontSee('11111')
         ->assertSet('selected', [])
-        ->set('status', 'all')
         ->call('resetFilters')
         ->assertSet('withoutAccount', false)
-        ->assertSet('status', 'open')
         // Sortierung nach Account-ID
-        ->set('status', 'all')
         ->set('sort', 'pds_account_id')
         ->set('direction', 'asc')
         ->assertSeeInOrder(['11111', '22222', '33333'])
@@ -127,14 +114,14 @@ it('importiert eine ID-Liste, aktualisiert vorhandene und wendet sofort an', fun
         ->assertDispatched('adminv2-toast', message: 'Import abgeschlossen: 3 Account-IDs vorgemerkt, davon 1 mit bestehendem Konto. 1 Konten sofort angepasst.')
         ->assertSet('importIds', '');
 
-    expect(CustomerFeaturePreauthorization::count())->toBe(3)
+    expect(CustomerFeaturePreauthorization::count())->toBe(2)
         // Bereits vorgemerkt: aktualisiert statt doppelt angelegt.
         ->and(CustomerFeaturePreauthorization::where('pds_account_id', 25427)->first()->enabled)->toBeTrue()
         ->and(CustomerFeaturePreauthorization::where('pds_account_id', 25427)->first()->note)->toBe('Travel-Alert-Liste')
-        // Bestehendes Konto: sofort freigeschaltet und als eingeloest vermerkt.
+        // Bestehendes Konto: sofort freigeschaltet, die Vormerkung ist damit erledigt.
         ->and(CustomerFeatureOverride::where('customer_id', $customer->id)->first()->navigation_risk_overview_enabled)->toBeTrue()
-        ->and(CustomerFeaturePreauthorization::where('pds_account_id', 25893)->first()->applied_at)->not->toBeNull()
-        ->and(CustomerFeaturePreauthorization::where('pds_account_id', 23854)->first()->applied_at)->toBeNull();
+        ->and(CustomerFeaturePreauthorization::where('pds_account_id', 25893)->exists())->toBeFalse()
+        ->and(CustomerFeaturePreauthorization::where('pds_account_id', 23854)->exists())->toBeTrue();
 
     // Ohne "sofort anwenden" bleibt das Konto bis zum Login unberuehrt.
     $later = preauthorizedCustomer(40000);
@@ -189,8 +176,8 @@ it('wendet einzelne, ausgewaehlte und alle offenen Vormerkungen an', function ()
         ->assertDispatched('adminv2-toast', message: 'Angewendet: 1 Konten angepasst (1 Freischaltungen).');
 
     expect(CustomerFeatureOverride::where('customer_id', $third->id)->first()->navigation_risk_overview_enabled)->toBeFalse()
-        ->and($c->fresh()->applied_customer_id)->toBe($third->id)
-        ->and($none->fresh()->applied_at)->toBeNull();
+        ->and(CustomerFeaturePreauthorization::find($c->id))->toBeNull()
+        ->and($none->fresh())->not->toBeNull();
 
     $list->call('applyPending')
         ->assertDispatched('adminv2-toast', message: 'Nichts zu tun: 0 Konten angepasst (0 Freischaltungen).');
@@ -204,49 +191,21 @@ it('waehlt die Seite aus und loescht nur die Vormerkungen der Auswahl', function
     $b = preauthorization(200);
     $c = preauthorization(300);
 
-    // Die eingeloeste Vormerkung verschwindet aus der Vorgabe "nur offene".
+    // Die eingeloeste Vormerkung ist geloescht.
     $list = Livewire::test(Index::class)->call('apply', $a->id)->call('togglePage');
 
     expect($list->get('selected'))->toBe([(string) $c->id, (string) $b->id]);
 
-    $list->call('togglePage')->set('status', 'all')->call('togglePage');
-
-    expect($list->get('selected'))->toHaveCount(3);
-
     $list->call('togglePage')
         ->assertSet('selected', [])
-        ->set('selected', [(string) $a->id, (string) $b->id])
+        ->set('selected', [(string) $b->id])
         ->call('deleteSelected')
         ->assertSet('selected', [])
-        ->assertDispatched('adminv2-toast', message: '2 Vormerkungen gelöscht. Bereits erteilte Freischaltungen bleiben bestehen.');
+        ->assertDispatched('adminv2-toast', message: '1 Vormerkung gelöscht. Bereits erteilte Freischaltungen bleiben bestehen.');
 
     expect(CustomerFeaturePreauthorization::pluck('id')->all())->toBe([$c->id])
         // Die bereits erteilte Freischaltung bleibt.
         ->and(CustomerFeatureOverride::where('customer_id', $customer->id)->first()->navigation_risk_overview_enabled)->toBeTrue();
-});
-
-it('weist auf eingeloeste Vormerkungen hin, wenn nichts mehr offen ist', function () {
-    $this->actingAs(preauthAdmin());
-
-    preauthorization(100, ['applied_at' => now(), 'applied_customer_id' => 1]);
-    preauthorization(200, ['applied_at' => now(), 'applied_customer_id' => 1]);
-
-    $this->get(route('adminv2.customer-management.feature-preauthorizations.index'))
-        ->assertOk()
-        ->assertSee('Keine offenen Vormerkungen')
-        ->assertSee('Alle 2 Vormerkungen sind bereits eingelöst.')
-        ->assertSee('Eingelöste anzeigen')
-        ->assertDontSee('lassen sich ganze Account-Listen auf einmal vormerken');
-
-    Livewire::test(Index::class)
-        ->set('status', 'applied')
-        ->assertSee(['100', '200'])
-        ->assertDontSee('Keine offenen Vormerkungen');
-
-    // Die Auswahl laesst sich ueber die Adresse vorgeben.
-    $this->get(route('adminv2.customer-management.feature-preauthorizations.index', ['status' => 'all']))
-        ->assertOk()
-        ->assertDontSee('Keine offenen Vormerkungen');
 });
 
 it('merkt einzeln vor, prueft die Eingaben und wendet bei bestehendem Konto sofort an', function () {
@@ -281,22 +240,13 @@ it('merkt einzeln vor, prueft die Eingaben und wendet bei bestehendem Konto sofo
         ->assertHasNoErrors()
         ->assertRedirect(route('adminv2.customer-management.feature-preauthorizations.index'));
 
-    $record = CustomerFeaturePreauthorization::first();
-
-    expect($record->pds_account_id)->toBe(555)
-        ->and($record->feature_key)->toBe('navigation_cruise_enabled')
-        ->and($record->note)->toBe('Messe-Kontakt')
-        ->and($record->applied_at)->not->toBeNull()
+    // Bestehendes Konto: sofort angewendet, die Vormerkung ist damit erledigt.
+    expect(CustomerFeaturePreauthorization::where('pds_account_id', 555)->exists())->toBeFalse()
         ->and(CustomerFeatureOverride::where('customer_id', $customer->id)->first()->navigation_cruise_enabled)->toBeTrue()
         ->and(session('adminv2-toast'))->toBe('Sofort angewendet: 1 bestehende Konten angepasst.');
 
-    // Dieselbe Account-ID mit demselben Feature gibt es nur einmal.
+    // Ohne Konto: nur vorgemerkt.
     Livewire::test(Editor::class)
-        ->set('pdsAccountId', '555')
-        ->set('featureKey', 'navigation_cruise_enabled')
-        ->call('save')
-        ->assertHasErrors('pdsAccountId')
-        // Ohne Konto: nur vorgemerkt.
         ->set('pdsAccountId', '888')
         ->set('enabled', false)
         ->call('save')
@@ -304,6 +254,12 @@ it('merkt einzeln vor, prueft die Eingaben und wendet bei bestehendem Konto sofo
 
     expect(session('adminv2-toast'))->toBe('Vorgemerkt. Greift beim ersten Login dieses Accounts.')
         ->and(CustomerFeaturePreauthorization::where('pds_account_id', 888)->first()->enabled)->toBeFalse();
+
+    // Dieselbe Account-ID mit demselben Feature gibt es nur einmal.
+    Livewire::test(Editor::class)
+        ->set('pdsAccountId', '888')
+        ->call('save')
+        ->assertHasErrors('pdsAccountId');
 });
 
 it('bearbeitet und loescht eine Vormerkung', function () {
@@ -314,8 +270,7 @@ it('bearbeitet und loescht eine Vormerkung', function () {
 
     $this->get(route('adminv2.customer-management.feature-preauthorizations.edit', $record->id))
         ->assertOk()
-        ->assertSee('Vormerkung für Account 100')
-        ->assertSee('offen');
+        ->assertSee('Vormerkung für Account 100');
 
     $this->get(route('adminv2.customer-management.feature-preauthorizations.edit', 999999))->assertNotFound();
 

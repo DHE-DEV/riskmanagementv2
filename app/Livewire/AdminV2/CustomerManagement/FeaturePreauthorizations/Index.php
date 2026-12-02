@@ -53,13 +53,6 @@ class Index extends Component
     #[Url(except: '')]
     public string $enabled = '';
 
-    /**
-     * 'open' = noch nicht eingeloest (Vorgabe), 'applied' = eingeloest, 'all' = beides.
-     * Eine Suche gilt immer fuer alle Vormerkungen.
-     */
-    #[Url(except: 'open')]
-    public string $status = 'open';
-
     /** Nur Vormerkungen, zu deren Account-ID es noch kein Kundenkonto gibt. */
     #[Url(as: 'without-account', except: false)]
     public bool $withoutAccount = false;
@@ -90,7 +83,6 @@ class Index extends Component
             'pds_account_id' => 'PDS Account-ID',
             'feature_key' => 'Feature',
             'customers_count' => 'Konten',
-            'applied_at' => 'Eingelöst',
         ];
     }
 
@@ -104,7 +96,7 @@ class Index extends Component
 
     public function updated(string $property): void
     {
-        if (in_array($property, ['search', 'sort', 'feature', 'enabled', 'status', 'withoutAccount'], true)) {
+        if (in_array($property, ['search', 'sort', 'feature', 'enabled', 'withoutAccount'], true)) {
             $this->resetPage();
             // Die Auswahl gilt fuer das, was zu sehen ist.
             $this->selected = [];
@@ -119,13 +111,13 @@ class Index extends Component
 
     public function resetFilters(): void
     {
-        $this->reset(['search', 'feature', 'enabled', 'status', 'withoutAccount', 'selected']);
+        $this->reset(['search', 'feature', 'enabled', 'withoutAccount', 'selected']);
         $this->resetPage();
     }
 
     public function hasFilters(): bool
     {
-        return $this->search !== '' || $this->feature !== '' || $this->enabled !== '' || $this->status !== 'open' || $this->withoutAccount;
+        return $this->search !== '' || $this->feature !== '' || $this->enabled !== '' || $this->withoutAccount;
     }
 
     /**
@@ -137,13 +129,6 @@ class Index extends Component
 
         if (($term = trim($this->search)) !== '') {
             $query->where('pds_account_id', 'like', '%'.addcslashes($term, '%_\\').'%');
-        } else {
-            // Wer eine Account-ID sucht, soll sie finden – auch wenn sie schon eingeloest ist.
-            match ($this->status) {
-                'applied' => $query->whereNotNull('applied_at'),
-                'all' => null,
-                default => $query->whereNull('applied_at'),
-            };
         }
 
         if ($this->feature !== '') {
@@ -175,11 +160,6 @@ class Index extends Component
             ->withCount('customers')
             ->with(['customers' => fn ($query) => $query->select(['id', 'pds_account_id', 'name', 'company_name'])->orderBy('id')]);
 
-        if ($sort === 'applied_at') {
-            // Offene (ohne Datum) stehen immer am Ende.
-            $query->orderByRaw('applied_at is null asc');
-        }
-
         $query
             ->orderBy($sort, $direction)
             ->orderBy('customer_feature_preauthorizations.id', $direction);
@@ -189,21 +169,12 @@ class Index extends Component
 
     /**
      * Wie viele Vormerkungen noch auf ihren ersten Login warten (im bisherigen
-     * Admin das Abzeichen am Menuepunkt).
+     * Admin das Abzeichen am Menuepunkt). Eingeloeste werden geloescht.
      */
     #[Computed]
     public function openCount(): int
     {
-        return CustomerFeaturePreauthorization::query()->whereNull('applied_at')->count();
-    }
-
-    /**
-     * Wie viele Vormerkungen bereits eingeloest sind – sie stehen beim Oeffnen nicht in der Liste.
-     */
-    #[Computed]
-    public function appliedCount(): int
-    {
-        return CustomerFeaturePreauthorization::query()->whereNotNull('applied_at')->count();
+        return CustomerFeaturePreauthorization::query()->count();
     }
 
     /**

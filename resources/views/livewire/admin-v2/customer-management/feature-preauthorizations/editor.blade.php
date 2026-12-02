@@ -76,19 +76,6 @@
                 <x-adminv2.card heading="Stand">
                     <dl class="flex flex-col gap-2 text-sm">
                         <div class="flex justify-between gap-4">
-                            <dt class="text-zinc-500">Eingelöst</dt>
-                            <dd class="text-end tabular-nums text-zinc-900 dark:text-white">
-                                @if ($preauthorization->applied_at)
-                                    {{ $preauthorization->applied_at->format('d.m.Y H:i') }}
-                                    @if ($preauthorization->applied_customer_id)
-                                        <br><a href="{{ route('adminv2.customer-management.customers.edit', $preauthorization->applied_customer_id) }}" class="{{ $link }}">Kunde #{{ $preauthorization->applied_customer_id }}</a>
-                                    @endif
-                                @else
-                                    <span class="text-amber-700 dark:text-amber-400">offen</span>
-                                @endif
-                            </dd>
-                        </div>
-                        <div class="flex justify-between gap-4">
                             <dt class="text-zinc-500">Angelegt</dt>
                             <dd class="tabular-nums text-zinc-900 dark:text-white">{{ $preauthorization->created_at?->format('d.m.Y H:i') ?? '–' }}</dd>
                         </div>

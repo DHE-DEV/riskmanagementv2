@@ -907,3 +907,25 @@ it('übernimmt beim Abgleich die geänderte Account-E-Mail aus pds-admin, die Lo
     Livewire::test(\App\Livewire\AdminV2\CustomerManagement\Customers\Editor::class, ['customer' => $office->id])
         ->assertSeeText('Account-E-Mail (pds-admin): jasper@login.eu');
 });
+
+it('löscht beim Abgleich offene Feature-Vormerkungen der Büros, wenn die Zentrale das Feature vererbt', function () {
+    $agency = Customer::factory()->create(['email' => 'zentrale@login.test', 'pds_account_id' => 3145, 'inherited_features' => ['navigation_risk_overview_enabled']]);
+    $office = Customer::factory()->create(['email' => 'agentur1@solamento.test', 'pds_account_id' => 1, 'assign_to' => $agency->id]);
+    \App\Models\CustomerFeaturePreauthorization::query()->delete();
+    \App\Models\CustomerFeaturePreauthorization::create(['pds_account_id' => 1, 'feature_key' => 'navigation_risk_overview_enabled', 'enabled' => true]);
+    // Nicht vererbt – bleibt.
+    \App\Models\CustomerFeaturePreauthorization::create(['pds_account_id' => 1, 'feature_key' => 'navigation_cruise_enabled', 'enabled' => true]);
+    // Kein Unteraccount dieser Zentrale – bleibt.
+    \App\Models\CustomerFeaturePreauthorization::create(['pds_account_id' => 77, 'feature_key' => 'navigation_risk_overview_enabled', 'enabled' => true]);
+
+    fakePds(pdsAccount(3145), [pdsAccount(1)]);
+
+    $this->artisan('pds:import-children')->assertSuccessful();
+
+    expect(\App\Models\CustomerFeaturePreauthorization::orderBy('pds_account_id')->get(['pds_account_id', 'feature_key'])->map->only(['pds_account_id', 'feature_key'])->all())
+        ->toBe([
+            ['pds_account_id' => 1, 'feature_key' => 'navigation_cruise_enabled'],
+            ['pds_account_id' => 77, 'feature_key' => 'navigation_risk_overview_enabled'],
+        ])
+        ->and($office->fresh()->assign_to)->toBe($agency->id);
+});

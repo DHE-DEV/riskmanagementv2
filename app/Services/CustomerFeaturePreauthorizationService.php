@@ -71,10 +71,23 @@ class CustomerFeaturePreauthorizationService
      */
     public function applyForCustomer(Customer $customer, int|string|null $fallbackPdsAccountId = null): array
     {
+        [$applied, $appliedIds] = $this->applyWithoutDeleting($customer, $fallbackPdsAccountId);
+
+        // Eingeloest = erledigt: die Vormerkung verschwindet (das Log haelt fest, was passiert ist).
+        CustomerFeaturePreauthorization::whereIn('id', $appliedIds)->delete();
+
+        return $applied;
+    }
+
+    /**
+     * @return array{0: array<string, bool>, 1: list<int>} angewandte Keys und die IDs der eingeloesten Vormerkungen
+     */
+    private function applyWithoutDeleting(Customer $customer, int|string|null $fallbackPdsAccountId = null): array
+    {
         $accountId = $customer->pds_account_id ?: $fallbackPdsAccountId;
 
         if (! $accountId) {
-            return [];
+            return [[], []];
         }
 
         $preauthorizations = CustomerFeaturePreauthorization::query()
@@ -82,7 +95,7 @@ class CustomerFeaturePreauthorizationService
             ->get();
 
         if ($preauthorizations->isEmpty()) {
-            return [];
+            return [[], []];
         }
 
         $override = CustomerFeatureOverride::firstOrNew(['customer_id' => $customer->id]);
@@ -109,19 +122,11 @@ class CustomerFeaturePreauthorizationService
         }
 
         if ($applied === []) {
-            return [];
+            return [[], []];
         }
 
         // Der Observer auf CustomerFeatureOverride leert den Feature-Cache.
         $override->save();
-
-        CustomerFeaturePreauthorization::whereIn('id', $appliedIds)
-            ->whereNull('applied_at')
-            ->update([
-                'applied_at' => now(),
-                'applied_customer_id' => $customer->id,
-                'updated_at' => now(),
-            ]);
 
         Log::info('Feature-Vormerkung eingeloest', [
             'customer_id' => $customer->id,
@@ -129,7 +134,7 @@ class CustomerFeaturePreauthorizationService
             'features' => $applied,
         ]);
 
-        return $applied;
+        return [$applied, $appliedIds];
     }
 
     /**
@@ -155,19 +160,25 @@ class CustomerFeaturePreauthorizationService
 
         $customersTouched = 0;
         $featuresApplied = 0;
+        $appliedIds = [];
 
+        // Erst alle Konten eines Accounts (z. B. Firma und Mitarbeiterzugang),
+        // dann die eingeloesten Vormerkungen loeschen.
         Customer::query()
             ->whereIn('pds_account_id', $accountIds)
-            ->chunkById(200, function ($customers) use (&$customersTouched, &$featuresApplied) {
+            ->chunkById(200, function ($customers) use (&$customersTouched, &$featuresApplied, &$appliedIds) {
                 foreach ($customers as $customer) {
-                    $applied = $this->applyForCustomer($customer);
+                    [$applied, $ids] = $this->applyWithoutDeleting($customer);
 
                     if ($applied !== []) {
                         $customersTouched++;
                         $featuresApplied += count($applied);
+                        array_push($appliedIds, ...$ids);
                     }
                 }
             });
+
+        CustomerFeaturePreauthorization::whereIn('id', array_unique($appliedIds))->delete();
 
         return ['customers' => $customersTouched, 'applied' => $featuresApplied];
     }

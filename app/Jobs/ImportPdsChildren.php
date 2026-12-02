@@ -198,6 +198,10 @@ class ImportPdsChildren implements ShouldQueue
                 // Wie beim Buero selbst: seine User aus pds-admin als Mitarbeiter.
                 if ($customer) {
                     $progress['result'] = self::add($progress['result'], $service->syncUsers($customer));
+
+                    if ($deleted = $service->deleteInheritedPreauthorizations($customer->fresh(), $agency)) {
+                        $progress['result'] = self::add($progress['result'], [PdsAccountImportService::PREAUTH_DELETED => $deleted]);
+                    }
                 }
             }
 

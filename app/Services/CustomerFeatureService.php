@@ -70,7 +70,7 @@ class CustomerFeatureService
     /**
      * Uebernimmt ein Unteraccount dieses Feature von seiner Zentrale?
      */
-    protected function inheritsFromAgency(int $agencyId, string $featureKey): bool
+    public function inheritsFromAgency(int $agencyId, string $featureKey): bool
     {
         if (in_array($featureKey, CustomerFeatureOverride::INHERITED_BY_SUB_ACCOUNTS, true)) {
             return true;
