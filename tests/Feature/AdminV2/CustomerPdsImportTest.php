@@ -749,11 +749,17 @@ it('gleicht die User eines Büros aus pds-admin als Mitarbeiter ab', function ()
         ->and($gone->fresh()->is_active)->toBeFalse();
 
     $new = Employee::where('legacy_usersweb_id', 11)->sole();
-    expect($new)->customer_id->toBe($office->id)->email->toBe('user11@solamento.test')->last_name->toBe('Nitsch 11')
+    expect($new)->customer_id->toBe($office->id)->email->toBe('user11@solamento.test')->last_name->toBe('Nitsch 11')->legacy_usersweb_username->toBe('user11')
         ->and($new->active_until->toDateString())->toBe('2027-03-31')
         ->and($new->groups()->pluck('name')->all())->toBe(['Mitarbeiter'])
         ->and(Employee::where('legacy_usersweb_id', 13)->exists())->toBeFalse()
         ->and(Employee::where('customer_id', $office->id)->where('email', 'vergeben@solamento.test')->exists())->toBeFalse();
+
+    // Die Karte zeigt User-ID und Username aus pds-admin.
+    Livewire::actingAs(pdsImportAdmin())
+        ->test(\App\Livewire\AdminV2\CustomerManagement\Customers\Editor::class, ['customer' => $office->id])
+        ->set('tab', 'employees')
+        ->assertSeeText('User #11 · Username user11');
 
     // Zweiter Abgleich: nichts mehr zu tun.
     expect(app(PdsAccountImportService::class)->syncUsers($office->fresh()))

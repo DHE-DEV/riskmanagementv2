@@ -30,6 +30,7 @@ class Employee extends Model
         'notes',
         'legacy_usersweb_id',
         'legacy_client_account_id',
+        'legacy_usersweb_username',
     ];
 
     protected $casts = [

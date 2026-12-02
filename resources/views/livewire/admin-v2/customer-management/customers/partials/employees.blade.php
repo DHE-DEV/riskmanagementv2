@@ -59,6 +59,11 @@
                             <x-adminv2.master-data.card-row icon="envelope" label="E-Mail">
                                 <a href="mailto:{{ $employee->email }}" class="block truncate underline decoration-zinc-300 underline-offset-2 hover:decoration-zinc-900">{{ $employee->email ?: '–' }}</a>
                             </x-adminv2.master-data.card-row>
+                            @if ($employee->legacy_usersweb_id)
+                                <x-adminv2.master-data.card-row icon="user-circle" label="pds-admin">
+                                    <span class="block truncate">User #{{ $employee->legacy_usersweb_id }}@if ($employee->legacy_usersweb_username) · Username {{ $employee->legacy_usersweb_username }}@endif</span>
+                                </x-adminv2.master-data.card-row>
+                            @endif
                             @if ($employee->phone || $employee->mobile)
                                 <x-adminv2.master-data.card-row icon="phone" label="Telefon">
                                     {{ collect([$employee->phone, $employee->mobile])->filter()->implode(' · ') }}
