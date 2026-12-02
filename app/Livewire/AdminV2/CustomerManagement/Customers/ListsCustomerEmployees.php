@@ -34,7 +34,7 @@ trait ListsCustomerEmployees
     #[Computed]
     public function employees(): LengthAwarePaginator
     {
-        $query = Employee::query()->where('customer_id', $this->customer->id)->with('branch:id,name');
+        $query = $this->employeeQuery()->with('branch:id,name');
 
         if (($term = trim($this->employeeSearch)) !== '') {
             $this->whereEveryWord($query, $term, ['first_name', 'last_name', 'email', 'position', 'department', 'personnel_number']);
@@ -77,6 +77,18 @@ trait ListsCustomerEmployees
     #[Computed]
     public function employeeCount(): int
     {
-        return Employee::where('customer_id', $this->customer->id)->count();
+        return $this->employeeQuery()->count();
+    }
+
+    /**
+     * Mitarbeiter des Kunden ohne die Administratoren (automatisch angelegter
+     * Inhaber-Eintrag, Systemgruppe „Administratoren“) – der Kunde selbst
+     * steht ohnehin oben auf der Seite.
+     */
+    protected function employeeQuery(): \Illuminate\Database\Eloquent\Builder
+    {
+        return Employee::query()
+            ->where('customer_id', $this->customer->id)
+            ->whereDoesntHave('groups', fn ($query) => $query->where('is_system', true));
     }
 }

@@ -947,7 +947,9 @@ it('zeigt die Mitarbeiter-Zugaenge des Kunden in einem eigenen Tab', function ()
     $editor = Livewire::test(Editor::class, ['customer' => $customer->id])
         ->call('showTab', 'employees')
         ->assertSee('Anna Aktiv')
-        ->assertSee(\App\Models\Employee::where('customer_id', $customer->id)->count().' Zugänge')
+        // Der automatisch angelegte Inhaber (Administratoren) wird ausgeblendet.
+        ->assertSee('2 Zugänge')
+        ->assertDontSee('Inhaber / Administrator')
         ->assertSee('Reiseberaterin')
         ->assertSee('Ina Inaktiv')
         ->assertDontSee('Fremd Person');
