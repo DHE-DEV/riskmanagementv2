@@ -1033,3 +1033,50 @@ it('zeigt per Klick auf ein Badge die Accounts dahinter, doppelte E-Mails gruppi
         ->call('showStatusDetails', PdsAccountImportService::STATUS_TRASHED)
         ->assertSet('detailStatus', PdsAccountImportService::STATUS_INVALID);
 });
+
+it('löst die Zuordnung, wenn ein Büro in pds-admin von der Zentrale gelöst wurde – nachts und beim Abgleich', function () {
+    $agency = Customer::factory()->create(['email' => 'zentrale@login.test', 'pds_account_id' => 3145]);
+    $stays = Customer::factory()->create(['email' => 'agentur1@solamento.test', 'pds_account_id' => 1, 'assign_to' => $agency->id]);
+    $moved = Customer::factory()->create(['email' => 'weg@solamento.test', 'pds_account_id' => 50, 'company_name' => 'Gelöstes Büro', 'assign_to' => $agency->id]);
+    $stillChild = Customer::factory()->create(['email' => 'noch@solamento.test', 'pds_account_id' => 51, 'assign_to' => $agency->id]);
+    $unknown = Customer::factory()->create(['email' => 'unbekannt@solamento.test', 'pds_account_id' => 52, 'assign_to' => $agency->id]);
+    $agency->accessibleAccounts()->sync([$stays->id, $moved->id, $stillChild->id, $unknown->id]);
+
+    Http::fake([
+        'pds.test/api/v2/__internal/admin/accounts/*/users*' => Http::response(['data' => [], 'meta' => ['last_page' => 1]]),
+        'pds.test/api/v2/__internal/admin/accounts/3145/children*' => Http::response(['data' => [pdsAccount(1)], 'meta' => ['last_page' => 1]]),
+        // Von der Zentrale geloest: kein uebergeordneter Account mehr.
+        'pds.test/api/v2/__internal/admin/accounts/50' => Http::response(['data' => pdsAccount(50, ['parent' => null])]),
+        // Fehlt nur in der Liste, haengt laut pds-admin aber noch dran: bleibt.
+        'pds.test/api/v2/__internal/admin/accounts/51' => Http::response(['data' => pdsAccount(51, ['parent' => ['id' => 3145, 'name' => 'Zentrale']])]),
+        'pds.test/api/v2/__internal/admin/accounts/3145' => Http::response(['data' => pdsAccount(3145)]),
+        // 52: unbekannt (404) – bleibt.
+        'pds.test/*' => Http::response(['message' => 'Not found'], 404),
+    ]);
+
+    // Abgleich auf der Importseite: Vorschau, dann ausführen.
+    Livewire::actingAs(pdsImportAdmin())
+        ->test(PdsChildrenImport::class, ['customer' => $agency->id])
+        ->call('loadChildren')
+        ->assertSet('detachRows', fn (array $rows) => array_column($rows, 'id') === [$moved->id])
+        ->assertSeeText('1 Zuordnungen werden gelöst')
+        ->assertSeeText('Gelöstes Büro');
+
+    expect($moved->fresh()->assign_to)->toBe($agency->id);
+
+    $this->artisan('pds:import-children', ['--dry-run' => true])
+        ->expectsOutputToContain('1 in pds-admin von der Zentrale gelöst, würden gelöst: #'.$moved->id)
+        ->assertSuccessful();
+
+    Livewire::actingAs(pdsImportAdmin())
+        ->test(PdsChildrenImport::class, ['customer' => $agency->id])
+        ->call('loadChildren')
+        ->call('importChildren')
+        ->assertDispatched('adminv2-toast', message: '1 Zuordnungen gelöst (in pds-admin gekündigt/deaktiviert oder von der Zentrale gelöst).');
+
+    expect($moved->fresh()->assign_to)->toBeNull()
+        ->and($agency->accessibleAccounts()->whereKey($moved->id)->exists())->toBeFalse()
+        ->and($stillChild->fresh()->assign_to)->toBe($agency->id)
+        ->and($unknown->fresh()->assign_to)->toBe($agency->id)
+        ->and($stays->fresh()->assign_to)->toBe($agency->id);
+});

@@ -96,6 +96,15 @@ class PdsChildrenImport extends Component
     /** @var list<int> zum Loeschen ausgewaehlte doppelte Kunden */
     public array $selectedDuplicates = [];
 
+    /**
+     * Zuordnungen, die der Abgleich loest: in pds-admin gekuendigt/deaktiviert
+     * oder nicht mehr unter dieser Zentrale.
+     *
+     * @var list<array{id: int, label: string, pds_account_id: int, reason: string}>
+     */
+    #[Locked]
+    public array $detachRows = [];
+
     /** @var array<string, int>|null Ergebnis des letzten bzw. laufenden Imports */
     #[Locked]
     public ?array $result = null;
@@ -234,7 +243,7 @@ class PdsChildrenImport extends Component
 
     protected function resetChildren(): void
     {
-        $this->reset(['childCounts', 'childRows', 'csvSkipped', 'childrenLoaded', 'duplicateRows', 'selectedDuplicates', 'result', 'error']);
+        $this->reset(['childCounts', 'childRows', 'csvSkipped', 'childrenLoaded', 'duplicateRows', 'selectedDuplicates', 'detachRows', 'result', 'error']);
     }
 
     public function loadChildren(PdsAccountImportService $service): void
@@ -278,6 +287,7 @@ class PdsChildrenImport extends Component
             'office' => Index::label($row['office']),
         ], $service->duplicatesForImport($agency, $children));
         $this->selectedDuplicates = array_column($this->duplicateRows, 'id');
+        $this->detachRows = $this->source === 'api' ? $this->obsoleteRows($service, $agency, dryRun: true) : [];
 
         $this->childrenLoaded = true;
         $this->result = null;
@@ -352,6 +362,13 @@ class PdsChildrenImport extends Component
             return;
         }
 
+        // Was pds-admin nicht mehr hergibt, vom Hauptaccount loesen (nur mit Schnittstelle).
+        if ($this->source === 'api' && ($detached = $this->obsoleteRows($service, $agency, dryRun: false)) !== []) {
+            $this->dispatch('adminv2-toast', message: count($detached).' Zuordnungen gelöst (in pds-admin gekündigt/deaktiviert oder von der Zentrale gelöst).');
+        }
+
+        $this->detachRows = [];
+
         $runKey = ImportPdsChildren::start($agency, $children, (int) auth()->id(), auth()->user()?->email);
 
         if ($runKey === null) {
@@ -368,6 +385,33 @@ class PdsChildrenImport extends Component
         $this->runNotify = auth()->user()?->email;
         $this->result = [];
         $this->error = null;
+    }
+
+    /**
+     * @return list<array{id: int, label: string, pds_account_id: int, reason: string}>
+     */
+    protected function obsoleteRows(PdsAccountImportService $service, Customer $agency, bool $dryRun): array
+    {
+        try {
+            $result = $service->detachObsolete($agency, dryRun: $dryRun);
+        } catch (RuntimeException) {
+            return [];
+        }
+
+        $rows = [];
+
+        foreach (['inactive' => PdsAccountImportService::STATUS_DETACHED, 'moved' => PdsAccountImportService::STATUS_MOVED] as $kind => $status) {
+            foreach ($result[$kind] as $customer) {
+                $rows[] = [
+                    'id' => $customer->id,
+                    'label' => $customer->company_name ?: Index::label($customer),
+                    'pds_account_id' => (int) $customer->pds_account_id,
+                    'reason' => PdsAccountImportService::STATUS_LABELS[$status],
+                ];
+            }
+        }
+
+        return $rows;
     }
 
     /**

@@ -100,6 +100,7 @@
                         $toAssign ? $toAssign.' ergänzen/zuordnen' : null,
                         $source === 'api' ? 'Mitarbeiter aller Büros abgleichen' : null,
                         $duplicateRows !== [] ? count($duplicateRows).' doppelte Accounts (Rückfrage vor dem Löschen)' : null,
+                        $detachRows !== [] ? count($detachRows).' Zuordnungen lösen' : null,
                     ]);
                 @endphp
                 <p class="mt-2 text-sm text-zinc-500">Der Abgleich: {{ $plan !== [] ? implode(' · ', $plan) : 'alles aktuell – nur prüfen' }}.</p>
@@ -155,6 +156,20 @@
                         </button>
                     @endforeach
                 </div>
+
+                @if ($detachRows !== [])
+                    {{-- Zuordnungen, die der Abgleich loest --}}
+                    <flux:callout variant="warning" icon="link-slash" class="mt-4" heading="{{ count($detachRows) }} Zuordnungen werden gelöst">
+                        <flux:callout.text>
+                            Diese Kunden hängen auf der Plattform noch an {{ $agencyName }}, in pds-admin aber nicht mehr (gekündigt/deaktiviert oder von der Zentrale gelöst). Der Abgleich löst die Zuordnung – die Kunden bleiben bestehen, erben aber nichts mehr.
+                        </flux:callout.text>
+                        <ul class="mt-2 flex flex-col gap-1 text-sm">
+                            @foreach ($detachRows as $row)
+                                <li wire:key="detach-{{ $row['id'] }}"><a href="{{ route('adminv2.customer-management.customers.edit', $row['id']) }}" target="_blank" class="{{ $link }}">#{{ $row['id'] }} {{ $row['label'] }}</a> <span class="text-zinc-500">· pds-Account {{ $row['pds_account_id'] }} · {{ $row['reason'] }}</span></li>
+                            @endforeach
+                        </ul>
+                    </flux:callout>
+                @endif
 
                 @if ($duplicateRows !== [])
                     {{-- Doppelte Kunden: werden vor dem Import nach Rueckfrage geloescht --}}

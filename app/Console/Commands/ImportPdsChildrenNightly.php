@@ -20,7 +20,9 @@ use RuntimeException;
  * Zusaetzlich zum manuellen Import: Unteraccounts, die pds-admin ausdruecklich
  * als gekuendigt bzw. deaktiviert meldet, werden vom Hauptaccount geloest
  * (assign_to leer, kein Account-Zugriff mehr) – sie erben dann keine Freigaben
- * mehr. Ein Account, der nur fehlt, bleibt zugeordnet.
+ * mehr. Ebenso Bueros, die in pds-admin von der Zentrale geloest bzw. umgehaengt
+ * wurden – nach Rueckfrage je Account bei pds-admin, damit eine unvollstaendige
+ * Liste nichts loest.
  *
  * Der Import gleicht auch die User jedes Bueros und des Hauptaccounts als
  * Mitarbeiter ab – deshalb laeuft er jede Nacht, auch ohne neue Unteraccounts.
@@ -68,18 +70,13 @@ class ImportPdsChildrenNightly extends Command
             }
 
             $children = array_values(array_filter($all, fn (array $child) => ! $service->isInactive($child)));
-            $activeIds = array_map(fn (array $child) => (int) $child['id'], $children);
-            $detached = [];
+            $detached = $service->detachObsolete($agency, $all, $dryRun);
 
-            foreach ($all as $child) {
-                if ($service->isInactive($child) && ! in_array((int) $child['id'], $activeIds, true)
-                    && ($customer = $service->detach($child, $agency, $dryRun))) {
-                    $detached[] = "#{$customer->id}";
+            foreach (['inactive' => 'gekündigt/deaktiviert', 'moved' => 'in pds-admin von der Zentrale gelöst'] as $kind => $reason) {
+                if ($detached[$kind] !== []) {
+                    $this->line("{$label}: ".count($detached[$kind])." {$reason}".($dryRun ? ', würden gelöst: ' : ', Zuordnung gelöst: ')
+                        .collect($detached[$kind])->map(fn (Customer $customer) => "#{$customer->id}")->implode(', '));
                 }
-            }
-
-            if ($detached !== []) {
-                $this->line("{$label}: ".count($detached).' gekündigt/deaktiviert'.($dryRun ? ', würden gelöst: ' : ', Zuordnung gelöst: ').implode(', ', $detached));
             }
 
             $plan = [];

@@ -47,6 +47,8 @@ class PdsAccountImportService
 
     public const STATUS_DETACHED = 'detached';
 
+    public const STATUS_MOVED = 'moved';
+
     public const USER_CREATED = 'user_created';
 
     public const USER_UPDATED = 'user_updated';
@@ -70,6 +72,7 @@ class PdsAccountImportService
         self::STATUS_INVALID => 'Ohne gültige E-Mail',
         self::STATUS_DUPLICATE => 'E-Mail doppelt in der Liste',
         self::STATUS_DETACHED => 'In pds-admin gekündigt/deaktiviert, Zuordnung gelöst',
+        self::STATUS_MOVED => 'In pds-admin von der Zentrale gelöst, Zuordnung gelöst',
         self::USER_CREATED => 'Mitarbeiter neu angelegt',
         self::USER_UPDATED => 'Mitarbeiter aktualisiert',
         self::USER_DEACTIVATED => 'Mitarbeiter deaktiviert (in pds-admin gelöscht)',
@@ -672,16 +675,75 @@ class PdsAccountImportService
             ->where('assign_to', $agency->id)
             ->first();
 
-        if (! $customer || $dryRun) {
-            return $customer;
+        if ($customer && ! $dryRun) {
+            $this->detachCustomer($customer, $agency);
         }
 
+        return $customer;
+    }
+
+    /**
+     * Zuordnungen loesen, die pds-admin nicht mehr hergibt: Bueros, die dort
+     * gekuendigt bzw. deaktiviert sind, und Bueros, die dort nicht mehr unter
+     * dieser Zentrale haengen (von ihr geloest oder umgehaengt). Ein Buero,
+     * das nur in der Liste fehlt, wird einzeln nachgefragt und nur geloest,
+     * wenn pds-admin einen anderen bzw. keinen uebergeordneten Account meldet –
+     * eine unvollstaendige Antwort loest also nichts.
+     *
+     * @param  list<array<string, mixed>>|null  $all  alle Unteraccounts (auch inaktive); null = abrufen
+     * @return array{inactive: list<Customer>, moved: list<Customer>}
+     */
+    public function detachObsolete(Customer $agency, ?array $all = null, bool $dryRun = false): array
+    {
+        $all ??= $this->fetchChildren((int) $agency->pds_account_id, onlyActive: false);
+        $activeIds = collect($all)->reject(fn (array $child) => $this->isInactive($child))->map(fn (array $child) => (int) $child['id'])->all();
+        $result = ['inactive' => [], 'moved' => []];
+
+        foreach ($all as $child) {
+            if ($this->isInactive($child) && ! in_array((int) $child['id'], $activeIds, true)
+                && ($customer = $this->detach($child, $agency, $dryRun))) {
+                $result['inactive'][] = $customer;
+            }
+        }
+
+        $listed = collect($all)->map(fn (array $child) => (int) $child['id'])->all();
+        $candidates = Customer::query()
+            ->where('assign_to', $agency->id)
+            ->whereNotNull('pds_account_id')
+            ->whereNotIn('pds_account_id', [...$listed, (int) $agency->pds_account_id])
+            ->orderBy('id')
+            ->get();
+
+        foreach ($candidates as $customer) {
+            try {
+                $account = $this->fetchAccount((int) $customer->pds_account_id);
+            } catch (RuntimeException) {
+                continue;
+            }
+
+            // Unbekannt (404) oder laut pds-admin doch noch unter dieser Zentrale: nichts tun.
+            if ($account === null || (int) data_get($account, 'parent.id') === (int) $agency->pds_account_id) {
+                continue;
+            }
+
+            if (! $dryRun) {
+                $this->detachCustomer($customer, $agency);
+            }
+
+            $result['moved'][] = $customer;
+        }
+
+        return $result;
+    }
+
+    protected function detachCustomer(Customer $customer, Customer $agency): void
+    {
         DB::transaction(function () use ($customer, $agency) {
             $customer->forceFill(['assign_to' => null])->save();
             $agency->accessibleAccounts()->detach($customer->id);
         });
 
-        return $customer;
+        Log::info('PDS-Abgleich: Zuordnung zur Zentrale geloest', ['customer_id' => $customer->id, 'agency_id' => $agency->id]);
     }
 
     /**
