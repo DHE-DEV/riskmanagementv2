@@ -1007,3 +1007,29 @@ it('ergänzt per Migration die Einstellungsbereiche bei Zentralen mit gespeicher
     expect($agency->fresh()->inherited_features)->toBe(['navigation_risk_overview_enabled', 'settings_master_data_enabled', 'settings_organization_enabled', 'settings_users_enabled'])
         ->and($default->fresh()->inherited_features)->toBeNull();
 });
+
+it('zeigt per Klick auf ein Badge die Accounts dahinter, doppelte E-Mails gruppiert', function () {
+    $agency = Customer::factory()->create(['email' => 'zentrale@login.test', 'pds_account_id' => 3145]);
+    fakePds(pdsAccount(3145), [
+        pdsAccount(1, ['name' => 'Büro Leisnig', 'email' => 'gleich@solamento.test', 'city' => 'Leisnig']),
+        pdsAccount(2, ['name' => 'Büro Hassfurt', 'email' => 'GLEICH@solamento.test', 'city' => 'Hassfurt']),
+        pdsAccount(3, ['name' => 'Büro ohne Mail', 'email' => '']),
+        pdsAccount(4, ['name' => 'Büro Essen']),
+    ]);
+
+    $page = Livewire::actingAs(pdsImportAdmin())
+        ->test(PdsChildrenImport::class, ['customer' => $agency->id])
+        ->call('loadChildren')
+        ->call('showStatusDetails', PdsAccountImportService::STATUS_DUPLICATE)
+        ->assertSet('detailStatus', PdsAccountImportService::STATUS_DUPLICATE)
+        ->assertSeeText('Diese Accounts haben in pds-admin dieselbe E-Mail-Adresse')
+        ->assertSeeText(['gleich@solamento.test', 'Büro Leisnig', 'pds-Account 1', 'Büro Hassfurt', 'pds-Account 2']);
+
+    $page->call('showStatusDetails', PdsAccountImportService::STATUS_INVALID)
+        ->assertSeeText(['Büro ohne Mail', 'keine E-Mail']);
+
+    // Unbekannter bzw. nicht vorhandener Status: bleibt beim bisherigen.
+    $page->call('showStatusDetails', 'gibt_es_nicht')
+        ->call('showStatusDetails', PdsAccountImportService::STATUS_TRASHED)
+        ->assertSet('detailStatus', PdsAccountImportService::STATUS_INVALID);
+});

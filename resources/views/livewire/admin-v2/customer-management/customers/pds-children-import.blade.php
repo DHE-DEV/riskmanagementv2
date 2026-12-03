@@ -148,8 +148,11 @@
                     @if ($csvSkipped > 0)
                         <flux:badge color="zinc">{{ $csvSkipped }} Zeilen der Datei ignoriert ({{ $onlyActive ? 'inaktiv, gelöscht oder ' : '' }}anderer Hauptaccount)</flux:badge>
                     @endif
+                    {{-- Ein Klick zeigt die Accounts dahinter (Name, E-Mail, Plattform-Kunde) --}}
                     @foreach ($childCounts as $status => $count)
-                        <flux:badge :color="match ($status) { Import::STATUS_CREATED => 'green', Import::STATUS_UPDATED => 'sky', Import::STATUS_UNCHANGED => 'zinc', Import::STATUS_INVALID, Import::STATUS_DUPLICATE => 'red', default => 'amber' }">{{ $labels[$status] }}: {{ $count }}</flux:badge>
+                        <button type="button" wire:click="showStatusDetails('{{ $status }}')" title="Accounts anzeigen" class="rounded-md focus-visible:outline-2 focus-visible:outline-sky-500">
+                            <flux:badge as="span" icon-trailing="chevron-right" :color="match ($status) { Import::STATUS_CREATED => 'green', Import::STATUS_UPDATED => 'sky', Import::STATUS_UNCHANGED => 'zinc', Import::STATUS_INVALID, Import::STATUS_DUPLICATE => 'red', default => 'amber' }">{{ $labels[$status] }}: {{ $count }}</flux:badge>
+                        </button>
                     @endforeach
                 </div>
 
@@ -230,6 +233,58 @@
             @endif
         </x-adminv2.card>
     @endif
+
+    {{-- Details zu einem Badge: welche Accounts mit welcher E-Mail --}}
+    <flux:modal name="pds-status-details" class="md:w-[48rem]">
+        <div class="flex flex-col gap-5">
+            <div>
+                <flux:heading size="lg">{{ $detailStatus ? $labels[$detailStatus] : '' }}</flux:heading>
+                @if ($detailStatus === Import::STATUS_DUPLICATE)
+                    <p class="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        Diese Accounts haben in pds-admin dieselbe E-Mail-Adresse. Je Adresse gibt es auf der Plattform nur einen Kunden – der erste wird abgeglichen, die übrigen übersprungen.
+                        Abhilfe in pds-admin: die richtige E-Mail eintragen oder einen doppelten Account deaktivieren.
+                    </p>
+                @elseif ($detailStatus === Import::STATUS_INVALID)
+                    <p class="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">Ohne gültige E-Mail lässt sich kein Kunde anlegen – in pds-admin eine E-Mail eintragen.</p>
+                @endif
+            </div>
+
+            <div class="flex max-h-[28rem] flex-col gap-3 overflow-auto">
+                @foreach ($detailGroups as $email => $group)
+                    <div wire:key="detail-group-{{ md5((string) $email) }}" class="rounded-xl border border-zinc-200 dark:border-zinc-800">
+                        @if ($email !== '')
+                            <p class="border-b border-zinc-200 bg-zinc-50 px-4 py-2 text-sm font-medium text-zinc-900 dark:border-zinc-800 dark:bg-zinc-800/60 dark:text-white">{{ $email }}</p>
+                        @endif
+                        <ul class="divide-y divide-zinc-100 text-sm dark:divide-zinc-800">
+                            @foreach ($group as $row)
+                                <li wire:key="detail-row-{{ $row['id'] }}" class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-2.5">
+                                    <div class="min-w-0">
+                                        <span class="font-medium text-zinc-900 dark:text-white">{{ $row['name'] ?: '–' }}</span>
+                                        <span class="text-zinc-500">· pds-Account {{ $row['id'] }}@if ($row['city']) · {{ $row['city'] }}@endif</span>
+                                        @if ($email === '')
+                                            <span class="block truncate text-zinc-500">{{ $row['email'] ?: 'keine E-Mail' }}</span>
+                                        @endif
+                                    </div>
+                                    <span class="text-xs">
+                                        @if ($row['customer_id'])
+                                            <a href="{{ route('adminv2.customer-management.customers.edit', $row['customer_id']) }}" target="_blank" class="{{ $link }}">Kunde #{{ $row['customer_id'] }}</a>
+                                        @else
+                                            <span class="text-zinc-500">kein Kunde</span>
+                                        @endif
+                                        · {{ $labels[$row['status']] }}
+                                    </span>
+                                </li>
+                            @endforeach
+                        </ul>
+                    </div>
+                @endforeach
+            </div>
+
+            <div class="flex justify-end">
+                <flux:modal.close><flux:button variant="ghost">Schließen</flux:button></flux:modal.close>
+            </div>
+        </div>
+    </flux:modal>
 
     {{-- Rueckfrage vor dem Import: ausgewaehlte doppelte Accounts loeschen? --}}
     <flux:modal name="pds-import-duplicates" class="md:w-[40rem]">

@@ -477,6 +477,50 @@ class PdsChildrenImport extends Component
         }
     }
 
+    /** Status, dessen Unteraccounts im Detailfenster stehen. */
+    #[Locked]
+    public ?string $detailStatus = null;
+
+    /**
+     * Detailfenster zu einem Badge: welche Accounts mit welcher E-Mail.
+     */
+    public function showStatusDetails(string $status): void
+    {
+        if (! array_key_exists($status, PdsAccountImportService::STATUS_LABELS) || ! isset($this->childCounts[$status])) {
+            return;
+        }
+
+        $this->detailStatus = $status;
+        $this->modal('pds-status-details')->show();
+    }
+
+    /**
+     * Die Zeilen des Detailfensters. Bei doppelten E-Mails nach Adresse
+     * gruppiert, samt dem Account, der die Adresse schon hat.
+     *
+     * @return array<string, list<array<string, mixed>>> Gruppe (E-Mail oder '') => Zeilen
+     */
+    protected function detailGroups(): array
+    {
+        $rows = collect($this->childRows);
+
+        if ($this->detailStatus === null) {
+            return [];
+        }
+
+        if ($this->detailStatus !== PdsAccountImportService::STATUS_DUPLICATE) {
+            return ['' => $rows->where('status', $this->detailStatus)->values()->all()];
+        }
+
+        $key = fn (array $row) => strtolower(trim((string) $row['email']));
+        $emails = $rows->where('status', PdsAccountImportService::STATUS_DUPLICATE)->map($key)->unique();
+
+        return $rows->filter(fn (array $row) => $emails->contains($key($row)))
+            ->groupBy($key)
+            ->map(fn ($group) => $group->values()->all())
+            ->all();
+    }
+
     public function render()
     {
         $rows = collect($this->childRows);
@@ -484,6 +528,7 @@ class PdsChildrenImport extends Component
         return view('livewire.admin-v2.customer-management.customers.pds-children-import', [
             'agency' => $this->customer(),
             'labels' => PdsAccountImportService::STATUS_LABELS,
+            'detailGroups' => $this->detailGroups(),
             'visibleRows' => match ($this->childFilter) {
                 'existing' => $rows->whereNotNull('customer_id'),
                 'new' => $rows->where('status', PdsAccountImportService::STATUS_CREATED),
