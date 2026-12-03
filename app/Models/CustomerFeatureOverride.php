@@ -41,10 +41,10 @@ class CustomerFeatureOverride extends Model
     ];
 
     /**
-     * Diese Keys uebernehmen Unteraccounts (customers.assign_to) von ihrer
-     * Zentrale, solange bei ihnen selbst nichts gesetzt ist.
+     * Diese Keys vererbt eine Zentrale an ihre Unteraccounts (customers.assign_to),
+     * solange an ihr noch keine Auswahl gespeichert ist (inherited_features null).
      */
-    public const INHERITED_BY_SUB_ACCOUNTS = [
+    public const DEFAULT_INHERITED_BY_SUB_ACCOUNTS = [
         'settings_master_data_enabled',
         'settings_organization_enabled',
         'settings_users_enabled',

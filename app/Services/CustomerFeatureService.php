@@ -11,9 +11,9 @@ class CustomerFeatureService
     /**
      * Check if a feature is enabled for a customer.
      * First checks customer-specific overrides, then the override of the
-     * customer's agency (assign_to) – for keys in INHERITED_BY_SUB_ACCOUNTS
-     * always, for all others when the agency lists the key in
-     * inherited_features – then falls back to .env config.
+     * customer's agency (assign_to) when the agency inherits the key (its
+     * inherited_features, default DEFAULT_INHERITED_BY_SUB_ACCOUNTS) – then
+     * falls back to .env config.
      */
     public function isFeatureEnabled(string $featureKey, ?Customer $customer = null): bool
     {
@@ -72,12 +72,8 @@ class CustomerFeatureService
      */
     public function inheritsFromAgency(int $agencyId, string $featureKey): bool
     {
-        if (in_array($featureKey, CustomerFeatureOverride::INHERITED_BY_SUB_ACCOUNTS, true)) {
-            return true;
-        }
-
         $inherited = Cache::remember("customer_feature_inherit_{$agencyId}", 300,
-            fn () => (array) (Customer::withTrashed()->find($agencyId, ['id', 'inherited_features'])?->inherited_features ?? []));
+            fn () => Customer::withTrashed()->find($agencyId, ['id', 'inherited_features'])?->inheritedFeatureKeys() ?? []);
 
         return in_array($featureKey, $inherited, true);
     }

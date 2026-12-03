@@ -166,7 +166,7 @@ class Editor extends Component
         $this->canEditOwnAddress = (bool) $model->can_edit_own_address;
         $this->subAccountsCanEditOwnAddress = (bool) $model->sub_accounts_can_edit_own_address;
         $this->notifyAddressChanges = (bool) $model->notify_address_changes;
-        $this->inheritedFeatures = array_values(array_intersect(CustomerFeatureOverride::getFeatureKeys(), (array) $model->inherited_features));
+        $this->inheritedFeatures = array_values(array_intersect(CustomerFeatureOverride::getFeatureKeys(), $model->inheritedFeatureKeys()));
         $this->hideProfileCompletion = (bool) $model->hide_profile_completion;
         $this->gtmApiEnabled = (bool) $model->gtm_api_enabled;
         $this->gtmApiRateLimit = (string) ($model->gtm_api_rate_limit ?? 60);
@@ -341,7 +341,8 @@ class Editor extends Component
             'can_edit_own_address' => $this->canEditOwnAddress,
             'sub_accounts_can_edit_own_address' => $this->subAccountsCanEditOwnAddress,
             'notify_address_changes' => $this->notifyAddressChanges,
-            'inherited_features' => ($inherited = array_values(array_intersect(CustomerFeatureOverride::getFeatureKeys(), $this->inheritedFeatures))) === [] ? null : $inherited,
+            // Auch leer speichern: null hiesse „Vorgabe“ (DEFAULT_INHERITED_BY_SUB_ACCOUNTS).
+            'inherited_features' => array_values(array_intersect(CustomerFeatureOverride::getFeatureKeys(), $this->inheritedFeatures)),
             'hide_profile_completion' => $this->hideProfileCompletion,
             'gtm_api_enabled' => $this->gtmApiEnabled,
             'gtm_api_rate_limit' => (int) $this->gtmApiRateLimit,
@@ -447,6 +448,88 @@ class Editor extends Component
         return $deviations;
     }
 
+    /** Feature, dessen abweichende Unteraccounts im Fenster stehen. */
+    #[Locked]
+    public ?string $deviationKey = null;
+
+    /**
+     * Fenster mit den Unteraccounts, die bei einem Feature selbst einen Wert gesetzt haben.
+     */
+    public function showSubAccountDeviations(string $key): void
+    {
+        if (! in_array($key, CustomerFeatureOverride::getFeatureKeys(), true)) {
+            return;
+        }
+
+        $this->deviationKey = $key;
+        unset($this->subAccountDeviationRows);
+        $this->modal('sub-account-deviations')->show();
+    }
+
+    /**
+     * Die abweichenden Unteraccounts zum Feature im Fenster.
+     *
+     * @return list<array{id: int, label: string, app_code: ?string, email: ?string, value: bool, changed_at: ?string}>
+     */
+    #[Computed]
+    public function subAccountDeviationRows(): array
+    {
+        $key = $this->deviationKey;
+
+        if ($key === null) {
+            return [];
+        }
+
+        return CustomerFeatureOverride::query()
+            ->whereIn('customer_id', Customer::query()->where('assign_to', $this->customerId)->select('id'))
+            ->whereNotNull($key)
+            ->with('customer:id,name,company_name,app_code,email')
+            ->orderBy('updated_at', 'desc')
+            ->get()
+            ->filter(fn (CustomerFeatureOverride $override) => $override->customer)
+            ->map(fn (CustomerFeatureOverride $override) => [
+                'id' => $override->customer->id,
+                'label' => $override->customer->company_name ?: Index::label($override->customer),
+                'app_code' => $override->customer->app_code,
+                'email' => $override->customer->email,
+                'value' => (bool) $override->{$key},
+                'changed_at' => $override->updated_at?->format('d.m.Y H:i'),
+            ])
+            ->values()
+            ->all();
+    }
+
+    /**
+     * Die Abweichung eines einzelnen Unteraccounts zuruecksetzen.
+     */
+    public function resetSubAccountFeature(int $subAccountId): void
+    {
+        $key = $this->deviationKey;
+
+        if ($key === null) {
+            return;
+        }
+
+        $override = CustomerFeatureOverride::query()
+            ->whereIn('customer_id', Customer::query()->where('assign_to', $this->customerId)->select('id'))
+            ->where('customer_id', $subAccountId)
+            ->first();
+
+        if (! $override) {
+            return;
+        }
+
+        $override->forceFill([$key => null])->save();
+        app(CustomerFeatureService::class)->clearCache($subAccountId);
+        unset($this->subAccountFeatureDeviations, $this->subAccountDeviationRows);
+
+        if ($this->subAccountDeviationRows === []) {
+            $this->modal('sub-account-deviations')->close();
+        }
+
+        $this->dispatch('adminv2-toast', message: 'Abweichung zurückgesetzt – dort gilt wieder die Zentrale.');
+    }
+
     /**
      * Abweichungen der Unteraccounts bei einem Feature (oder allen vererbten)
      * auf "Standard" zuruecksetzen – danach gilt dort wieder die Zentrale.
@@ -480,21 +563,20 @@ class Editor extends Component
                 $count++;
             });
 
-        unset($this->subAccountFeatureDeviations);
+        unset($this->subAccountFeatureDeviations, $this->subAccountDeviationRows);
 
         $label = $key === 'all' ? 'allen Features' : '„'.(CustomerFeatureOverride::getFeatureLabels()[$key] ?? $key).'“';
         $this->dispatch('adminv2-toast', message: "Abweichungen bei {$label} zurückgesetzt ({$count} Unteraccounts).");
     }
 
     /**
-     * Die Features, die die Unteraccounts gerade erben (Auswahl plus die
-     * immer vererbten Einstellungsbereiche).
+     * Die Features, die die Unteraccounts gerade erben (Auswahl).
      *
      * @return array<int, string>
      */
     public function inheritedFeatureKeys(): array
     {
-        return array_values(array_unique([...CustomerFeatureOverride::INHERITED_BY_SUB_ACCOUNTS, ...array_intersect(CustomerFeatureOverride::getFeatureKeys(), $this->inheritedFeatures)]));
+        return array_values(array_intersect(CustomerFeatureOverride::getFeatureKeys(), $this->inheritedFeatures));
     }
 
     protected function fillFeatureOverrides(?CustomerFeatureOverride $overrides): void

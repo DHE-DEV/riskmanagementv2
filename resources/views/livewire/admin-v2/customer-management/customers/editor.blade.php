@@ -409,7 +409,7 @@
                                 $subAccountCount = $customer->assignedCustomers()->count();
                                 // Unteraccount: diese Features kommen von der Zentrale.
                                 $agencyInherited = $customer->assign_to
-                                    ? [...CustomerFeatureOverride::INHERITED_BY_SUB_ACCOUNTS, ...(array) $customer->assignedTo?->inherited_features]
+                                    ? ($customer->assignedTo?->inheritedFeatureKeys() ?? [])
                                     : [];
                                 $inheritedKeys = $subAccountCount > 0 ? $this->inheritedFeatureKeys() : [];
                                 $deviations = array_intersect_key($subAccountCount > 0 ? $this->subAccountFeatureDeviations : [], array_flip($inheritedKeys));
@@ -425,7 +425,7 @@
                                     <div x-show="info" x-collapse x-cloak class="flex flex-col gap-1.5 rounded-xl bg-zinc-50 px-4 py-3 text-zinc-600 dark:bg-zinc-800/60 dark:text-zinc-300">
                                         <p>Ist bei einem Feature „An Unteraccounts vererben“ angehakt, übernehmen alle zugeordneten Unteraccounts – auch später zugeordnete – die Einstellung dieses Kunden: „Aktiviert“ schaltet es bei allen frei, „Deaktiviert“ entzieht es allen, „Standard“ lässt bei ihnen wieder die globale Einstellung gelten. Ohne Haken gilt bei den Unteraccounts ihre eigene bzw. die globale Einstellung.</p>
                                         <p>Hat ein Unteraccount bei einem vererbten Feature selbst einen Wert gesetzt, geht dieser vor; solche Abweichungen lassen sich je Feature oder insgesamt zurücksetzen.</p>
-                                        <p>Die drei Einstellungsbereiche (Stammdaten, Organisationsstruktur, Benutzerverwaltung) werden immer vererbt. Änderungen wirken nach dem Speichern, spätestens nach 5 Minuten.</p>
+                                        <p>Die drei Einstellungsbereiche (Stammdaten, Organisationsstruktur, Benutzerverwaltung) sind anfangs zum Vererben angehakt. Änderungen wirken nach dem Speichern, spätestens nach 5 Minuten.</p>
                                     </div>
                                     @if ($deviations !== [])
                                         <div class="flex flex-wrap items-center gap-2 text-zinc-600 dark:text-zinc-300">
@@ -463,15 +463,11 @@
                                         </flux:select>
                                         <flux:error name="featureOverrides.{{ $key }}" />
                                         @if ($subAccountCount > 0)
-                                            @if (in_array($key, CustomerFeatureOverride::INHERITED_BY_SUB_ACCOUNTS, true))
-                                                <flux:checkbox checked disabled label="An Unteraccounts vererben (immer)" />
-                                            @else
-                                                <flux:checkbox wire:model.live="inheritedFeatures" value="{{ $key }}" label="An Unteraccounts vererben" />
-                                            @endif
+                                            <flux:checkbox wire:model.live="inheritedFeatures" value="{{ $key }}" label="An Unteraccounts vererben" />
                                         @endif
                                         @if ($deviations[$key] ?? 0)
                                             <div class="flex flex-wrap items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
-                                                {{ $deviations[$key] }} {{ $deviations[$key] === 1 ? 'Unteraccount weicht' : 'Unteraccounts weichen' }} ab
+                                                <button type="button" wire:click="showSubAccountDeviations('{{ $key }}')" class="underline decoration-amber-300 underline-offset-2 hover:decoration-amber-700 dark:decoration-amber-500/50">{{ $deviations[$key] }} {{ $deviations[$key] === 1 ? 'Unteraccount weicht' : 'Unteraccounts weichen' }} ab</button>
                                                 <flux:button size="xs" variant="ghost" wire:click="resetSubAccountFeatures('{{ $key }}')" wire:confirm="Bei allen Unteraccounts den eigenen Wert für „{{ $label }}“ auf „Standard“ zurücksetzen?">Zurücksetzen</flux:button>
                                             </div>
                                         @endif
@@ -524,6 +520,41 @@
                 @endif
             </div>
         </div>
+
+        {{-- Welche Unteraccounts bei einem vererbten Feature selbst einen Wert gesetzt haben --}}
+        <flux:modal name="sub-account-deviations" class="md:w-[44rem]">
+            @php($deviationLabel = $deviationKey ? (CustomerFeatureOverride::getFeatureLabels()[$deviationKey] ?? $deviationKey) : '')
+            @php($agencyValue = $deviationKey ? ($featureOverrides[$deviationKey] ?? '') : '')
+            <div class="flex flex-col gap-5">
+                <div>
+                    <flux:heading size="lg">Abweichende Unteraccounts: {{ $deviationLabel }}</flux:heading>
+                    <p class="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        Diese Unteraccounts haben bei „{{ $deviationLabel }}“ selbst einen Wert gesetzt – er geht der Zentrale vor.
+                        Zentrale: <span class="font-medium text-zinc-900 dark:text-white">{{ match ($agencyValue) { '1' => 'Aktiviert', '0' => 'Deaktiviert', default => 'Standard (.env)' } }}</span>.
+                        „Zurücksetzen“ stellt den Unteraccount auf „Standard“, dann gilt dort wieder die Zentrale.
+                    </p>
+                </div>
+
+                <ul class="flex max-h-96 flex-col divide-y divide-zinc-100 overflow-auto rounded-xl border border-zinc-200 text-sm dark:divide-zinc-800 dark:border-zinc-800">
+                    @foreach ($this->subAccountDeviationRows as $row)
+                        <li wire:key="deviation-{{ $row['id'] }}" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
+                            <div class="min-w-0">
+                                <a href="{{ route('adminv2.customer-management.customers.edit', $row['id']) }}" target="_blank" class="font-medium text-zinc-900 underline decoration-zinc-300 underline-offset-2 hover:decoration-zinc-900 dark:text-white">#{{ $row['id'] }} {{ $row['label'] }}</a>
+                                <p class="truncate text-xs text-zinc-500">{{ collect([$row['app_code'], $row['email'], $row['changed_at'] ? 'gesetzt bzw. geändert '.$row['changed_at'] : null])->filter()->implode(' · ') }}</p>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <flux:badge size="sm" :color="$row['value'] ? 'green' : 'red'">{{ $row['value'] ? 'Aktiviert' : 'Deaktiviert' }}</flux:badge>
+                                <flux:button size="xs" icon="arrow-uturn-left" wire:click="resetSubAccountFeature({{ $row['id'] }})">Zurücksetzen</flux:button>
+                            </div>
+                        </li>
+                    @endforeach
+                </ul>
+
+                <div class="flex justify-end">
+                    <flux:modal.close><flux:button variant="ghost">Schließen</flux:button></flux:modal.close>
+                </div>
+            </div>
+        </flux:modal>
 
         @include('livewire.admin-v2.customer-management.customers.partials.branch-modal')
         @include('livewire.admin-v2.customer-management.customers.partials.token-modal')

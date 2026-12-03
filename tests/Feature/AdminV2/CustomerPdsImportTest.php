@@ -601,7 +601,9 @@ it('schaltet die Vererbung an Unteraccounts im Admin und setzt Abweichungen zur�
     $component = Livewire::actingAs(pdsImportAdmin())
         ->test(\App\Livewire\AdminV2\CustomerManagement\Customers\Editor::class, ['customer' => $agency->id])
         ->assertSee('Vererbung an 2 Unteraccounts')
-        ->assertSee('An Unteraccounts vererben (immer)')
+        ->assertDontSee('An Unteraccounts vererben (immer)')
+        // Ohne gespeicherte Auswahl: die drei Einstellungsbereiche sind vorgewählt.
+        ->assertSet('inheritedFeatures', ['settings_master_data_enabled', 'settings_organization_enabled', 'settings_users_enabled'])
         ->assertDontSee('2 Unteraccounts weichen ab')
         ->set('inheritedFeatures', ['navigation_cruise_enabled', 'navigation_events_enabled', 'gibt_es_nicht'])
         ->call('save')
@@ -933,4 +935,75 @@ it('löscht beim Abgleich offene Feature-Vormerkungen der Büros, wenn die Zentr
             ['pds_account_id' => 77, 'feature_key' => 'navigation_risk_overview_enabled'],
         ])
         ->and($office->fresh()->assign_to)->toBe($agency->id);
+});
+
+it('zeigt per Klick, welche Unteraccounts abweichen, und setzt sie einzeln zurück', function () {
+    $agency = Customer::factory()->create(['email' => 'zentrale@login.test', 'company_name' => 'Zentrale', 'inherited_features' => ['navigation_risk_overview_enabled']]);
+    \App\Models\CustomerFeatureOverride::create(['customer_id' => $agency->id, 'navigation_risk_overview_enabled' => true]);
+    $office = Customer::factory()->create(['assign_to' => $agency->id, 'company_name' => 'Reisebüro Nord']);
+    $other = Customer::factory()->create(['assign_to' => $agency->id, 'company_name' => 'Reisebüro Süd']);
+    $foreign = Customer::factory()->create(['company_name' => 'Fremdes Büro']);
+    \App\Models\CustomerFeatureOverride::create(['customer_id' => $office->id, 'navigation_risk_overview_enabled' => true]);
+    \App\Models\CustomerFeatureOverride::create(['customer_id' => $other->id, 'navigation_risk_overview_enabled' => false]);
+    \App\Models\CustomerFeatureOverride::create(['customer_id' => $foreign->id, 'navigation_risk_overview_enabled' => true]);
+
+    $component = Livewire::actingAs(pdsImportAdmin())
+        ->test(\App\Livewire\AdminV2\CustomerManagement\Customers\Editor::class, ['customer' => $agency->id])
+        ->assertSee('2 Unteraccounts weichen ab')
+        ->call('showSubAccountDeviations', 'navigation_risk_overview_enabled')
+        ->assertSet('subAccountDeviationRows', fn (array $rows) => collect($rows)->pluck('value', 'id')->all() === [$other->id => false, $office->id => true]
+            || collect($rows)->pluck('value', 'id')->all() === [$office->id => true, $other->id => false])
+        ->assertSee('Abweichende Unteraccounts: Travel Alert')
+        ->assertSee(['Reisebüro Nord', 'Reisebüro Süd'])
+        ->assertDontSee('Fremdes Büro')
+        // Kein Unteraccount dieser Zentrale: bleibt unberührt.
+        ->call('resetSubAccountFeature', $foreign->id)
+        ->call('resetSubAccountFeature', $office->id)
+        ->assertDispatched('adminv2-toast', message: 'Abweichung zurückgesetzt – dort gilt wieder die Zentrale.')
+        ->assertSee('1 Unteraccount weicht ab');
+
+    expect($office->featureOverrides()->first()->navigation_risk_overview_enabled)->toBeNull()
+        ->and($other->featureOverrides()->first()->navigation_risk_overview_enabled)->toBeFalse()
+        ->and($foreign->featureOverrides()->first()->navigation_risk_overview_enabled)->toBeTrue();
+
+    $component->call('showSubAccountDeviations', 'gibt_es_nicht')
+        ->assertSet('deviationKey', 'navigation_risk_overview_enabled');
+});
+
+it('lässt auch die Einstellungsbereiche an- und abwählen und vererbt danach nur die Auswahl', function () {
+    $agency = Customer::factory()->create(['email' => 'zentrale@login.test']);
+    $office = Customer::factory()->create(['assign_to' => $agency->id]);
+    \App\Models\CustomerFeatureOverride::create(['customer_id' => $agency->id, 'settings_users_enabled' => false]);
+    $features = app(\App\Services\CustomerFeatureService::class);
+
+    // Vorgabe: Benutzerverwaltung wird geerbt (Zentrale: aus).
+    expect($features->isFeatureEnabled('settings_users_enabled', $office))->toBeFalse();
+
+    Livewire::actingAs(pdsImportAdmin())
+        ->test(\App\Livewire\AdminV2\CustomerManagement\Customers\Editor::class, ['customer' => $agency->id])
+        ->set('inheritedFeatures', ['settings_master_data_enabled'])
+        ->call('save')
+        ->assertHasNoErrors();
+
+    expect($agency->fresh()->inherited_features)->toBe(['settings_master_data_enabled'])
+        ->and($features->isFeatureEnabled('settings_users_enabled', $office->fresh()))->toBeTrue();
+
+    // Nichts angehakt bleibt nichts – nicht die Vorgabe.
+    Livewire::actingAs(pdsImportAdmin())
+        ->test(\App\Livewire\AdminV2\CustomerManagement\Customers\Editor::class, ['customer' => $agency->id])
+        ->set('inheritedFeatures', [])
+        ->call('save');
+
+    expect($agency->fresh()->inherited_features)->toBe([])
+        ->and($agency->fresh()->inheritedFeatureKeys())->toBe([]);
+});
+
+it('ergänzt per Migration die Einstellungsbereiche bei Zentralen mit gespeicherter Auswahl', function () {
+    $agency = Customer::factory()->create(['inherited_features' => ['navigation_risk_overview_enabled']]);
+    $default = Customer::factory()->create();
+
+    (require database_path('migrations/'.collect(scandir(database_path('migrations')))->first(fn ($f) => str_contains($f, 'keep_settings_inheritance_for_agencies'))))->up();
+
+    expect($agency->fresh()->inherited_features)->toBe(['navigation_risk_overview_enabled', 'settings_master_data_enabled', 'settings_organization_enabled', 'settings_users_enabled'])
+        ->and($default->fresh()->inherited_features)->toBeNull();
 });

@@ -645,6 +645,17 @@ class Customer extends Authenticatable implements MustVerifyEmail
         return $this->belongsTo(self::class, 'assign_to');
     }
 
+    /**
+     * Die Features, die dieser Kunde als Zentrale an seine Unteraccounts
+     * vererbt; ohne gespeicherte Auswahl die Vorgabe.
+     *
+     * @return list<string>
+     */
+    public function inheritedFeatureKeys(): array
+    {
+        return array_values((array) ($this->inherited_features ?? CustomerFeatureOverride::DEFAULT_INHERITED_BY_SUB_ACCOUNTS));
+    }
+
     public function assignedCustomers(): HasMany
     {
         return $this->hasMany(self::class, 'assign_to');
