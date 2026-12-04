@@ -524,3 +524,64 @@ test('Login setzt die E-Mail des Kunden auf die Account-E-Mail, nicht auf den Us
     expect(auth('customer')->id())->toBe($customer->id)
         ->and($customer->fresh()->email)->toBe('jasper@example.nl');
 });
+
+test('als Doppel gelöschter Kunde bleibt gelöscht, wenn der Mitarbeiter eine andere E-Mail als der Login hat', function () {
+    config(['services.sso.driver' => 'laravelpassport']);
+
+    $office = Customer::factory()->create(['email' => 'buero@example.com']);
+    $employee = \App\Models\Employee::create([
+        'customer_id' => $office->id, 'first_name' => 'Ute', 'last_name' => 'User', 'email' => 'ute@buero.example',
+        'is_active' => true, 'legacy_usersweb_id' => 386, 'legacy_usersweb_username' => 'UserUt6382@example.com',
+    ]);
+    $duplicate = Customer::factory()->create(['email' => 'UserUt6382@example.com']);
+    \App\Models\Employee::where('customer_id', $duplicate->id)->update(['is_active' => false]);
+    $duplicate->delete();
+
+    $provider = Mockery::mock();
+    $provider->shouldReceive('user')->once()->andReturn(fakeSsoUser('386', 'UserUt6382@example.com'));
+    Socialite::shouldReceive('driver')->with('laravelpassport')->andReturn($provider);
+
+    $this->get('/auth/callback')->assertRedirect('/customer/dashboard');
+
+    expect(auth('customer')->id())->toBe($office->id)
+        ->and($duplicate->fresh()->trashed())->toBeTrue()
+        ->and($employee->fresh()->provider_id)->toBe('386');
+});
+
+test('Erstlogin eines Users mit abweichender Mitarbeiter-E-Mail legt keinen neuen Kunden an', function () {
+    config(['services.sso.driver' => 'laravelpassport']);
+
+    $office = Customer::factory()->create(['email' => 'buero@example.com']);
+    \App\Models\Employee::create([
+        'customer_id' => $office->id, 'first_name' => 'Ute', 'last_name' => 'User', 'email' => 'ute@buero.example',
+        'is_active' => true, 'legacy_usersweb_id' => 4711, 'legacy_usersweb_username' => 'UserUt4711@example.com',
+    ]);
+    $customers = Customer::withTrashed()->count();
+
+    $provider = Mockery::mock();
+    $provider->shouldReceive('user')->once()->andReturn(fakeSsoUser('4711', 'UserUt4711@example.com'));
+    Socialite::shouldReceive('driver')->with('laravelpassport')->andReturn($provider);
+
+    $this->get('/auth/callback')->assertRedirect('/customer/dashboard');
+
+    expect(auth('customer')->id())->toBe($office->id)
+        ->and(Customer::withTrashed()->count())->toBe($customers);
+});
+
+test('ein Mitarbeiter mit fremder SSO-Verknüpfung wird nicht über die pds-User-ID übernommen', function () {
+    config(['services.sso.driver' => 'laravelpassport']);
+
+    $office = Customer::factory()->create(['email' => 'buero@example.com']);
+    \App\Models\Employee::create([
+        'customer_id' => $office->id, 'first_name' => 'Ute', 'last_name' => 'User', 'email' => 'ute@buero.example',
+        'is_active' => true, 'legacy_usersweb_id' => 5000, 'provider' => 'laravelpassport', 'provider_id' => '9999',
+    ]);
+
+    $provider = Mockery::mock();
+    $provider->shouldReceive('user')->once()->andReturn(fakeSsoUser('5000', 'neu@example.com'));
+    Socialite::shouldReceive('driver')->with('laravelpassport')->andReturn($provider);
+
+    $this->get('/auth/callback')->assertRedirect('/customer/dashboard');
+
+    expect(auth('customer')->id())->not->toBe($office->id);
+});
