@@ -585,3 +585,25 @@ test('ein Mitarbeiter mit fremder SSO-Verknüpfung wird nicht über die pds-User
 
     expect(auth('customer')->id())->not->toBe($office->id);
 });
+
+test('von Hand gelöschter Kunde mit SSO-Verknüpfung bleibt gelöscht, wenn der User Mitarbeiter in einem anderen Kunden ist', function () {
+    config(['services.sso.driver' => 'laravelpassport']);
+
+    $office = Customer::factory()->create(['email' => 'buero@example.com']);
+    $employee = \App\Models\Employee::create([
+        'customer_id' => $office->id, 'first_name' => 'Ute', 'last_name' => 'User', 'email' => 'ute@buero.example',
+        'is_active' => true, 'legacy_usersweb_id' => 386, 'legacy_usersweb_username' => 'UserUt6382@example.com',
+    ]);
+    $duplicate = Customer::factory()->create(['email' => 'UserUt6382@example.com', 'provider' => 'laravelpassport', 'provider_id' => '386']);
+    $duplicate->delete();
+
+    $provider = Mockery::mock();
+    $provider->shouldReceive('user')->once()->andReturn(fakeSsoUser('386', 'UserUt6382@example.com'));
+    Socialite::shouldReceive('driver')->with('laravelpassport')->andReturn($provider);
+
+    $this->get('/auth/callback')->assertRedirect('/customer/dashboard');
+
+    expect(auth('customer')->id())->toBe($office->id)
+        ->and($duplicate->fresh()->trashed())->toBeTrue()
+        ->and($employee->fresh()->provider_id)->toBe('386');
+});
