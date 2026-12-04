@@ -3,10 +3,12 @@
 namespace App\Services\Ai;
 
 use App\Support\AiProviders;
+use App\Support\AiProviderStatus;
 use Exception;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -64,15 +66,19 @@ class GeminiService
                 ]);
         } catch (ConnectionException $e) {
             Log::error('Gemini-Websuche fehlgeschlagen', ['model' => $model, 'message' => $e->getMessage()]);
+            AiProviderStatus::recordError(AiProviders::GEMINI, $model, AiProviderStatus::KIND_OTHER, 'Gemini nicht erreichbar: '.$e->getMessage());
 
             throw new Exception('Fehler bei der Kommunikation mit Gemini: '.$e->getMessage(), previous: $e);
         }
 
         if (! $response->successful()) {
             Log::error('Gemini-Websuche: API-Fehler', ['status' => $response->status(), 'error' => $response->json('error')]);
+            self::recordError($response, $model);
 
             throw new Exception('Gemini-Fehler: '.self::describeError($response));
         }
+
+        AiProviderStatus::recordSuccess(AiProviders::GEMINI, $model);
 
         $usage = (array) $response->json('usageMetadata', []);
         $input = (int) ($usage['promptTokenCount'] ?? 0) + (int) ($usage['toolUsePromptTokenCount'] ?? 0);
@@ -160,12 +166,116 @@ class GeminiService
             in_array($reason, ['API_KEY_INVALID', 'API_KEY_EXPIRED'], true), $response->status() === 401 => 'Der Schlüssel ist ungültig oder abgelaufen. Bitte in Google AI Studio einen neuen Schlüssel erzeugen und hier eintragen.',
             $response->status() === 403 => 'Der Schlüssel hat dafür keine Berechtigung (z. B. Gemini-API im Google-Cloud-Projekt nicht aktiviert oder Schlüssel eingeschränkt).',
             $response->status() === 404 => 'Das Modell ist mit diesem Schlüssel nicht verfügbar.',
-            $response->status() === 429, $state === 'RESOURCE_EXHAUSTED' => 'Das Kontingent des Google-Projekts ist erreicht (im kostenlosen Tarif sehr niedrig). Bitte später erneut versuchen oder die Abrechnung im Projekt aktivieren.',
+            $response->status() === 429, $state === 'RESOURCE_EXHAUSTED' => self::quotaHint($response),
             $response->status() >= 500 => 'Gemini ist gerade überlastet oder gestört. Bitte später erneut versuchen.',
             default => null,
         };
 
         return $hint ? $hint.' ('.$original.')' : $original;
+    }
+
+    protected static function quotaHint(Response $response): string
+    {
+        $quota = self::quotaInfo($response);
+        $what = match ($quota['scope']) {
+            'day' => 'Das Tageskontingent',
+            'minute' => 'Das Minutenkontingent',
+            default => 'Das Kontingent',
+        };
+        $details = collect([
+            $quota['limit'] ? $quota['limit'].' Anfragen' : null,
+            $quota['model'] ? 'für '.$quota['model'] : null,
+        ])->filter()->implode(' ');
+        $retry = $quota['retry_at'] ? ' Wieder verfügbar ab ca. '.$quota['retry_at']->format('d.m.Y H:i').' Uhr.' : ' Bitte später erneut versuchen.';
+
+        return $what.' des Google-Projekts ist erreicht'.($details !== '' ? ' ('.$details.')' : '').' – im kostenlosen Tarif sehr niedrig.'.$retry.' Abhilfe: Abrechnung im Google-Projekt aktivieren.';
+    }
+
+    /**
+     * Kurze Anfrage an ein Modell (ohne Websuche, wenige Token) – zeigt
+     * anders als der Abruf der Modelle auch ein erschoepftes Kontingent.
+     *
+     * @throws Exception
+     */
+    public function probe(string $model): void
+    {
+        try {
+            $response = $this->request()->timeout(60)->post(self::BASE_URL.'/models/'.$model.':generateContent', [
+                'contents' => [['role' => 'user', 'parts' => [['text' => 'Antworte nur mit: ok']]]],
+                'generationConfig' => ['maxOutputTokens' => 64],
+            ]);
+        } catch (ConnectionException $e) {
+            AiProviderStatus::recordError(AiProviders::GEMINI, $model, AiProviderStatus::KIND_OTHER, 'Gemini nicht erreichbar: '.$e->getMessage());
+
+            throw new Exception('Gemini ist nicht erreichbar: '.$e->getMessage(), previous: $e);
+        }
+
+        if (! $response->successful()) {
+            self::recordError($response, $model);
+
+            throw new Exception($model.': '.self::describeError($response));
+        }
+
+        AiProviderStatus::recordSuccess(AiProviders::GEMINI, $model);
+    }
+
+    /**
+     * Art des Fehlers fuer die Statusanzeige.
+     */
+    public static function errorKind(Response $response): string
+    {
+        $reason = (string) collect((array) $response->json('error.details', []))->pluck('reason')->filter()->first();
+
+        return match (true) {
+            in_array($reason, ['API_KEY_INVALID', 'API_KEY_EXPIRED'], true), $response->status() === 401 => AiProviderStatus::KIND_KEY,
+            $response->status() === 429, $response->json('error.status') === 'RESOURCE_EXHAUSTED' => AiProviderStatus::KIND_QUOTA,
+            $response->status() === 403 => AiProviderStatus::KIND_PERMISSION,
+            $response->status() >= 500 => AiProviderStatus::KIND_OVERLOADED,
+            default => AiProviderStatus::KIND_OTHER,
+        };
+    }
+
+    /**
+     * Welches Kontingent erschoepft ist und wann es wieder gehen sollte:
+     * Tageskontingente setzt Google um Mitternacht pazifischer Zeit zurueck,
+     * sonst gilt die Wartezeit aus der Antwort (RetryInfo).
+     *
+     * @return array{scope: ?string, limit: ?string, model: ?string, retry_at: ?Carbon}
+     */
+    public static function quotaInfo(Response $response): array
+    {
+        $details = collect((array) $response->json('error.details', []))->filter(fn ($detail) => is_array($detail));
+        $violation = (array) ($details->pluck('violations')->flatten(1)->filter(fn ($item) => is_array($item))->first() ?? []);
+        $quotaId = (string) ($violation['quotaId'] ?? '');
+
+        $scope = match (true) {
+            str_contains($quotaId, 'PerDay') => 'day',
+            str_contains($quotaId, 'PerMinute') => 'minute',
+            default => null,
+        };
+
+        $retryAt = null;
+
+        if ($scope === 'day') {
+            $retryAt = now('America/Los_Angeles')->addDay()->startOfDay()->setTimezone(config('app.timezone'));
+        } elseif (preg_match('/^(\d+(?:\.\d+)?)s$/', (string) $details->pluck('retryDelay')->filter()->first(), $match)) {
+            $retryAt = now()->addSeconds((int) ceil((float) $match[1]));
+        }
+
+        return [
+            'scope' => $scope,
+            'limit' => isset($violation['quotaValue']) ? (string) $violation['quotaValue'] : null,
+            'model' => isset($violation['quotaDimensions']['model']) ? (string) $violation['quotaDimensions']['model'] : null,
+            'retry_at' => $retryAt,
+        ];
+    }
+
+    protected static function recordError(Response $response, ?string $model): void
+    {
+        $kind = self::errorKind($response);
+        $quota = $kind === AiProviderStatus::KIND_QUOTA ? self::quotaInfo($response) : ['scope' => null, 'retry_at' => null];
+
+        AiProviderStatus::recordError(AiProviders::GEMINI, $model, $kind, self::describeError($response), $quota['retry_at']?->toIso8601String(), $quota['scope']);
     }
 
     public function forgetModels(): void

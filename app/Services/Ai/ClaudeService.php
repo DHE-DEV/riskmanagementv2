@@ -8,6 +8,7 @@ use Anthropic\Core\Exceptions\APIException;
 use Anthropic\Core\Exceptions\APIStatusException;
 use Anthropic\Core\Exceptions\APITimeoutException;
 use App\Support\AiProviders;
+use App\Support\AiProviderStatus;
 use Exception;
 use Illuminate\Support\Facades\Log;
 
@@ -109,9 +110,12 @@ class ClaudeService
             }
         } catch (APIException $e) {
             Log::error('Claude-Websuche fehlgeschlagen', ['model' => $model, 'message' => $e->getMessage()]);
+            self::recordError($e, $model);
 
             throw new Exception('Claude-Fehler: '.self::describeError($e), previous: $e);
         }
+
+        AiProviderStatus::recordSuccess(AiProviders::ANTHROPIC, $servedBy);
 
         $this->lastUsage = [
             'model' => $servedBy,
@@ -151,8 +155,12 @@ class ClaudeService
                 requestOptions: ['timeout' => 60.0],
             );
         } catch (APIException $e) {
+            self::recordError($e, 'claude-haiku-5-5');
+
             throw new Exception('Claude-Fehler: '.self::describeError($e), previous: $e);
         }
+
+        AiProviderStatus::recordSuccess(AiProviders::ANTHROPIC, 'claude-haiku-5-5');
 
         $text = '';
         foreach ($message->content as $block) {
@@ -162,6 +170,29 @@ class ClaudeService
         }
 
         return trim($text) !== '' ? trim($text) : '(keine Textantwort, Stopgrund: '.$message->stopReason.')';
+    }
+
+    /**
+     * Art des Fehlers fuer die Statusanzeige.
+     */
+    public static function errorKind(APIException $e): string
+    {
+        $status = $e instanceof APIStatusException ? $e->status : null;
+        $message = strtolower($e instanceof APIStatusException ? ($e->getAPIMessage() ?: $e->getMessage()) : $e->getMessage());
+
+        return match (true) {
+            $status === 401 => AiProviderStatus::KIND_KEY,
+            $status === 402, str_contains($message, 'credit balance') => AiProviderStatus::KIND_CREDIT,
+            $status === 429 => AiProviderStatus::KIND_QUOTA,
+            $status === 403 => AiProviderStatus::KIND_PERMISSION,
+            $e instanceof APITimeoutException, $e instanceof APIConnectionException, $status !== null && $status >= 500 => AiProviderStatus::KIND_OVERLOADED,
+            default => AiProviderStatus::KIND_OTHER,
+        };
+    }
+
+    protected static function recordError(APIException $e, ?string $model): void
+    {
+        AiProviderStatus::recordError(AiProviders::ANTHROPIC, $model, self::errorKind($e), self::describeError($e));
     }
 
     /**

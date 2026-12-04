@@ -1,5 +1,6 @@
 @php
     use App\Support\AdminV2\AiAreas;
+    use App\Support\AiProviderStatus;
     use App\Support\AiProviders;
     use App\Support\AiSettings;
 
@@ -246,10 +247,18 @@
             @php
                 $providerSource = AiProviders::apiKeySource($provider);
                 $definition = AiProviders::PROVIDERS[$provider];
+                $providerStatus = AiProviderStatus::get($provider);
+                $providerError = AiProviderStatus::currentError($provider);
+                $providerRetryAt = $providerError && $providerError['retry_at'] ? \Illuminate\Support\Carbon::parse($providerError['retry_at']) : null;
+                $providerConsole = $provider === AiProviders::GEMINI
+                    ? ['url' => 'https://aistudio.google.com/usage', 'label' => 'Nutzung und Limits in Google AI Studio']
+                    : ['url' => 'https://console.anthropic.com/settings/usage', 'label' => 'Nutzung und Limits in der Claude Console'];
             @endphp
             <x-adminv2.card :heading="$definition['label']" description="Für die KI-Suche nach Ereignissen: Die Modelle lassen sich in den KI-Vorlagen wählen (Reiter „Passolution Ereignisse“). Der Schlüssel wird verschlüsselt gespeichert und nicht wieder angezeigt." wire:key="provider-card-{{ $provider }}">
                 <x-slot:actions>
-                    @if ($providerSource)
+                    @if ($providerSource && $providerError)
+                        <flux:badge :color="$providerError['kind'] === AiProviderStatus::KIND_OVERLOADED ? 'amber' : 'red'" size="sm" icon="exclamation-triangle">{{ AiProviderStatus::KIND_LABELS[$providerError['kind']] ?? 'Fehler' }}</flux:badge>
+                    @elseif ($providerSource)
                         <flux:badge color="green" size="sm">Hinterlegt</flux:badge>
                     @else
                         <flux:badge color="zinc" size="sm">Nicht hinterlegt</flux:badge>
@@ -286,10 +295,49 @@
                                                 </div>
                                             </form>
 
+                                            @if ($providerSource)
+                                                <div class="flex flex-col gap-2" wire:key="provider-status-{{ $provider }}">
+                                                    @if ($providerError)
+                                                        <div @class([
+                                                            'flex gap-2 rounded-lg border px-3 py-2 text-sm',
+                                                            'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-100' => $providerError['kind'] === AiProviderStatus::KIND_OVERLOADED,
+                                                            'border-red-200 bg-red-50 text-red-900 dark:border-red-400/20 dark:bg-red-400/10 dark:text-red-100' => $providerError['kind'] !== AiProviderStatus::KIND_OVERLOADED,
+                                                        ])>
+                                                            <flux:icon.exclamation-triangle variant="mini" class="mt-0.5 shrink-0" />
+                                                            <div class="flex min-w-0 flex-col gap-1">
+                                                                <span class="font-medium">{{ AiProviderStatus::KIND_LABELS[$providerError['kind']] ?? 'Fehler' }} – zuletzt am {{ \Illuminate\Support\Carbon::parse($providerError['at'])->format('d.m.Y H:i') }} Uhr{{ $providerError['model'] ? ' ('.$providerError['model'].')' : '' }}</span>
+                                                                <span class="break-words">{{ $providerError['message'] }}</span>
+                                                                @if ($providerRetryAt)
+                                                                    <span>{{ $providerRetryAt->isFuture() ? 'Wieder verfügbar ab ca. '.$providerRetryAt->format('d.m.Y H:i').' Uhr.' : 'Die Wartezeit ist vorbei – „Verbindung testen“ zeigt, ob es wieder geht.' }}</span>
+                                                                @endif
+                                                            </div>
+                                                        </div>
+                                                    @endif
+                                                    <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm text-zinc-600 dark:text-zinc-400">
+                                                        <dt>Zuletzt erfolgreich</dt>
+                                                        <dd class="text-zinc-900 dark:text-white">
+                                                            @if ($success = $providerStatus['last_success'] ?? null)
+                                                                {{ \Illuminate\Support\Carbon::parse($success['at'])->format('d.m.Y H:i') }} Uhr{{ $success['model'] ? ' · '.$success['model'] : '' }}
+                                                            @else
+                                                                –
+                                                            @endif
+                                                        </dd>
+                                                        @if (! $providerError && ($lastError = $providerStatus['last_error'] ?? null))
+                                                            <dt>Letzter Fehler</dt>
+                                                            <dd class="text-zinc-900 dark:text-white">{{ \Illuminate\Support\Carbon::parse($lastError['at'])->format('d.m.Y H:i') }} Uhr · {{ AiProviderStatus::KIND_LABELS[$lastError['kind']] ?? 'Fehler' }} (inzwischen behoben)</dd>
+                                                        @endif
+                                                    </dl>
+                                                    <p class="text-xs text-zinc-500">
+                                                        Den Stand halten Suchen und der Verbindungstest fest. Das verbleibende Kontingent selbst gibt der Anbieter nicht über die Schnittstelle heraus –
+                                                        <a href="{{ $providerConsole['url'] }}" target="_blank" rel="noopener" class="underline decoration-zinc-300 underline-offset-2 hover:decoration-zinc-900">{{ $providerConsole['label'] }}</a>.
+                                                    </p>
+                                                </div>
+                                            @endif
+
                                             <div class="flex flex-col gap-2">
                                                 <div class="flex flex-wrap items-center gap-3">
                                                     <flux:button size="sm" icon="signal" wire:click="testProvider('{{ $provider }}')" :disabled="! $providerSource">Verbindung testen</flux:button>
-                                                    <span class="text-sm text-zinc-500">{{ $provider === AiProviders::ANTHROPIC ? 'Schickt eine kurze Anfrage an Claude Haiku 5.5 (Bruchteil eines Cents).' : 'Ruft die verfügbaren Modelle ab (kostenlos).' }}</span>
+                                                    <span class="text-sm text-zinc-500">{{ $provider === AiProviders::ANTHROPIC ? 'Schickt eine kurze Anfrage an Claude Haiku 5.5 (Bruchteil eines Cents).' : 'Ruft die Modelle ab und schickt eine kurze Anfrage an die in den Vorlagen gewählten Gemini-Modelle – zeigt auch ein erschöpftes Kontingent.' }}</span>
                                                 </div>
                                                 <div wire:loading.flex wire:target="testProvider('{{ $provider }}')" class="hidden items-center gap-2 text-sm text-zinc-600 dark:text-zinc-400" role="status">
                                                     <flux:icon.arrow-path variant="micro" class="animate-spin" /> Verbindung wird geprüft …

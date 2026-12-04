@@ -10,6 +10,7 @@ use App\Models\AiCheck;
 use App\Models\AiCheckRun;
 use App\Models\AiEventSearchProfile;
 use App\Models\AiEventSearchPrompt;
+use App\Models\AiFieldPrompt;
 use App\Models\SystemSetting;
 use App\Services\Ai\ClaudeService;
 use App\Services\Ai\GeminiService;
@@ -19,6 +20,7 @@ use App\Services\OpenAiModelService;
 use App\Support\AdminV2\AiAreas;
 use App\Support\AdminV2\AiRecordContexts;
 use App\Support\AiProviders;
+use App\Support\AiProviderStatus;
 use App\Support\AiSettings;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\Rule;
@@ -28,6 +30,7 @@ use Livewire\Attributes\Locked;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
 use Livewire\Component;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -915,6 +918,7 @@ class Ai extends Component
         SystemSetting::write(AiProviders::PROVIDERS[$provider]['setting'], trim($this->newProviderKeys[$provider]), encrypted: true);
         $this->newProviderKeys[$provider] = '';
         unset($this->providerTestResults[$provider]);
+        AiProviderStatus::forget($provider);
         $this->forgetProviderModels($provider);
 
         $this->dispatch('adminv2-toast', message: 'Schlüssel für '.AiProviders::label($provider).' gespeichert.');
@@ -928,6 +932,7 @@ class Ai extends Component
 
         SystemSetting::write(AiProviders::PROVIDERS[$provider]['setting'], null);
         unset($this->providerTestResults[$provider]);
+        AiProviderStatus::forget($provider);
         $this->forgetProviderModels($provider);
 
         $this->dispatch('adminv2-toast', message: 'Hinterlegter Schlüssel für '.AiProviders::label($provider).' entfernt.');
@@ -950,15 +955,60 @@ class Ai extends Component
                 $answer = app(ClaudeService::class)->testConnection();
                 $message = 'Claude antwortet: „'.mb_substr($answer, 0, 80).'“';
             } else {
-                $models = app(GeminiService::class)->models(fresh: true);
+                $gemini = app(GeminiService::class);
+                $models = $gemini->models(fresh: true);
                 unset($this->geminiModels, $this->promptModelOptions);
-                $message = count($models).' Gemini-Modelle verfügbar'.($models !== [] ? ', z. B. '.implode(', ', array_slice(array_keys($models), 0, 3)) : '').'.';
+                $probed = $this->geminiProbeModels(array_keys($models));
+                $failures = [];
+
+                foreach ($probed as $model) {
+                    try {
+                        $gemini->probe($model);
+                    } catch (Throwable $e) {
+                        $failures[] = $e->getMessage();
+                    }
+                }
+
+                if ($failures !== []) {
+                    throw new RuntimeException(implode(' · ', $failures));
+                }
+
+                $message = count($models).' Gemini-Modelle verfügbar'.($models !== [] ? ', z. B. '.implode(', ', array_slice(array_keys($models), 0, 3)) : '').'.'
+                    .($probed !== [] ? ' Testanfrage an '.implode(', ', $probed).' beantwortet – Kontingent frei.' : '');
             }
 
             $this->providerTestResults[$provider] = ['ok' => true, 'message' => $message];
         } catch (Throwable $e) {
             $this->providerTestResults[$provider] = ['ok' => false, 'message' => $e->getMessage()];
         }
+    }
+
+    /**
+     * Die Gemini-Modelle fuer die Testanfrage: die in den KI-Vorlagen
+     * gewaehlten (hoechstens drei), sonst ein guenstiges Flash-Modell.
+     *
+     * @param  list<string>  $available
+     * @return list<string>
+     */
+    protected function geminiProbeModels(array $available): array
+    {
+        $used = collect([AiEventSearchPrompt::query()->pluck('model'), AiFieldPrompt::query()->pluck('model')])
+            ->flatten()
+            ->filter(fn ($model) => is_string($model) && str_starts_with($model, 'gemini-'))
+            ->unique()
+            ->take(3)
+            ->values()
+            ->all();
+
+        if ($used !== []) {
+            return $used;
+        }
+
+        $fallback = collect($available)->first(fn (string $id) => str_contains($id, 'flash-lite'))
+            ?? collect($available)->first(fn (string $id) => str_contains($id, 'flash'))
+            ?? ($available[0] ?? null);
+
+        return $fallback ? [$fallback] : [];
     }
 
     protected function forgetProviderModels(string $provider): void

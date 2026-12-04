@@ -9,6 +9,7 @@ use App\Models\SystemSetting;
 use App\Models\User;
 use App\Services\AiEventSearchService;
 use App\Support\AiProviders;
+use App\Support\AiProviderStatus;
 use App\Support\AiSettings;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
@@ -390,4 +391,61 @@ it('dupliziert eine KI-Vorlage als Ausgangspunkt fuer eine neue', function () {
 
     // Ein zweites Mal: der Name bleibt eindeutig.
     $page->call('duplicatePrompt', $original->id)->assertSet('promptName', 'EU-Lage (Kopie 2)');
+});
+
+it('zeigt unter System > KI ein erschoepftes Gemini-Kontingent und wann es wieder geht', function () {
+    SystemSetting::write(AiProviders::PROVIDERS[AiProviders::GEMINI]['setting'], 'AIza-test-1234567890abc', encrypted: true);
+    Http::fake([
+        'generativelanguage.googleapis.com/v1beta/models/*:generateContent' => Http::response(['error' => [
+            'code' => 429, 'message' => 'You exceeded your current quota.', 'status' => 'RESOURCE_EXHAUSTED',
+            'details' => [
+                ['@type' => 'type.googleapis.com/google.rpc.QuotaFailure', 'violations' => [[
+                    'quotaId' => 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+                    'quotaDimensions' => ['model' => 'gemini-test-flash'],
+                    'quotaValue' => '50',
+                ]]],
+                ['@type' => 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay' => '43s'],
+            ],
+        ]], 429),
+        'generativelanguage.googleapis.com/v1beta/models*' => Http::response(['models' => [
+            ['name' => 'models/gemini-test-pro', 'displayName' => 'Gemini Test Pro', 'supportedGenerationMethods' => ['generateContent']],
+            ['name' => 'models/gemini-test-flash', 'displayName' => 'Gemini Test Flash', 'supportedGenerationMethods' => ['generateContent']],
+        ]]),
+    ]);
+
+    $this->actingAs(User::factory()->create(['is_admin' => true, 'is_active' => true]));
+
+    // Die Modellliste allein verraet kein Kontingent – getestet wird mit einer kurzen Anfrage.
+    Livewire::withQueryParams(['tab' => 'settings'])->test(Ai::class)
+        ->call('testProvider', 'gemini')
+        ->assertSet('providerTestResults.gemini.ok', false)
+        ->assertSeeText('Kontingent erschöpft')
+        ->assertSeeText('Das Tageskontingent des Google-Projekts ist erreicht (50 Anfragen für gemini-test-flash)')
+        // Google setzt Tageskontingente um Mitternacht pazifischer Zeit zurueck.
+        ->assertSeeText('Wieder verfügbar ab ca. 03.10.2026 09:00 Uhr.');
+
+    Http::assertSent(fn (Request $request) => str_contains($request->url(), '/models/gemini-test-flash:generateContent'));
+});
+
+it('haelt Fehler und Erfolg echter Gemini-Suchen fuer die Statusanzeige fest', function () {
+    SystemSetting::write(AiProviders::PROVIDERS[AiProviders::GEMINI]['setting'], 'AIza-test-1234567890abc', encrypted: true);
+    Http::fake(['generativelanguage.googleapis.com/*' => Http::sequence()
+        ->push(['error' => ['code' => 429, 'message' => 'Quota exceeded.', 'status' => 'RESOURCE_EXHAUSTED']], 429)
+        ->push([
+            'candidates' => [['content' => ['parts' => [['text' => providerSearchEvents()]]], 'finishReason' => 'STOP']],
+            'usageMetadata' => ['promptTokenCount' => 10, 'candidatesTokenCount' => 10],
+        ]),
+    ]);
+
+    runProviderSearch('gemini-test-pro');
+
+    expect(AiProviderStatus::currentError(AiProviders::GEMINI))
+        ->kind->toBe(AiProviderStatus::KIND_QUOTA)
+        ->model->toBe('gemini-test-pro');
+
+    Carbon::setTestNow(now()->addHour());
+    runProviderSearch('gemini-test-pro');
+
+    expect(AiProviderStatus::currentError(AiProviders::GEMINI))->toBeNull()
+        ->and(AiProviderStatus::get(AiProviders::GEMINI)['last_success']['model'])->toBe('gemini-test-pro');
 });
