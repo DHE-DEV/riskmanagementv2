@@ -169,6 +169,10 @@ class KeycloakAuthController extends Controller
         // Abgleich weiter unten wuerde denselben Request nur wiederholen.
         $justProvisioned = false;
 
+        // Mitarbeiter zu diesem pds-User aus dem User-Abgleich (pds-admin) –
+        // unabhaengig von der E-Mail, die beim Mitarbeiter abweichen kann.
+        $pdsUserEmployee = $this->employeeForPdsUser($driver, (string) $ssoUser->getId(), $email);
+
         // 1. Try to find customer by SSO provider_id.
         //    withTrashed(): ein in /admin geloeschter Kunde soll beim erneuten
         //    Login wiederhergestellt werden, nicht als Duplikat neu entstehen.
@@ -182,8 +186,12 @@ class KeycloakAuthController extends Controller
             $existing = Customer::withTrashed()->where('email', $email)->first();
 
             // Als Doppel geloeschter Kunde (User-Abgleich aus pds-admin): nicht
-            // wiederherstellen, der User meldet sich als Mitarbeiter an.
-            if ($existing?->trashed() && Employee::where('email', $email)->where('is_active', true)->where('customer_id', '!=', $existing->id)->exists()) {
+            // wiederherstellen, der User meldet sich als Mitarbeiter an – auch wenn
+            // der Mitarbeiter eine andere E-Mail hat als der Login (Username).
+            if ($existing?->trashed() && (
+                Employee::where('email', $email)->where('is_active', true)->where('customer_id', '!=', $existing->id)->exists()
+                || ($pdsUserEmployee !== null && $pdsUserEmployee->customer_id !== $existing->id)
+            )) {
                 $existing = null;
             }
 
@@ -221,6 +229,19 @@ class KeycloakAuthController extends Controller
                     ->where('provider_id', $ssoUser->getId())
                     ->where('is_active', true)
                     ->first();
+            }
+
+            // a2) Mitarbeiter aus dem User-Abgleich ueber die pds-User-ID bzw. den
+            //     Username – dessen E-Mail kann von der Login-E-Mail abweichen.
+            if (! $employee && $pdsUserEmployee !== null) {
+                $employee = $pdsUserEmployee;
+
+                if ($providerIdColumnExists && blank($employee->provider_id)) {
+                    $employee->forceFill([
+                        'provider' => $driver,
+                        'provider_id' => $ssoUser->getId(),
+                    ])->save();
+                }
             }
 
             if (! $employee) {
@@ -472,6 +493,38 @@ class KeycloakAuthController extends Controller
 
         return redirect()->intended('/customer/dashboard')
             ->with('success', 'Erfolgreich angemeldet!');
+    }
+
+    /**
+     * Aktiver Mitarbeiter, den der User-Abgleich aus pds-admin zu diesem SSO-User
+     * angelegt hat: beim Laravel-Passport-Login ist die SSO-ID die pds-User-ID
+     * (legacy_usersweb_id), sonst zaehlt der Username (= Login-E-Mail). Nur ein
+     * eindeutiger Treffer, dessen SSO-Verknuepfung frei ist oder zu diesem User gehoert.
+     */
+    private function employeeForPdsUser(string $driver, string $ssoId, ?string $email): ?Employee
+    {
+        $matches = collect();
+
+        if ($driver === 'laravelpassport' && ctype_digit($ssoId)) {
+            $matches = Employee::where('legacy_usersweb_id', (int) $ssoId)->where('is_active', true)->get();
+        }
+
+        if ($matches->isEmpty() && $email) {
+            $matches = Employee::where('legacy_usersweb_username', $email)->where('is_active', true)->get();
+        }
+
+        $employee = $matches->count() === 1 ? $matches->first() : null;
+
+        if ($employee === null || ! $employee->isCurrentlyActive() || ! $employee->customer) {
+            return null;
+        }
+
+        if (Schema::hasColumn('employees', 'provider_id') && filled($employee->provider_id)
+            && ($employee->provider !== $driver || (string) $employee->provider_id !== $ssoId)) {
+            return null;
+        }
+
+        return $employee;
     }
 
     /**
