@@ -181,6 +181,13 @@ class KeycloakAuthController extends Controller
             ->where('provider_id', $ssoUser->getId())
             ->first();
 
+        // Ist der pds-User inzwischen Mitarbeiter eines anderen Kunden (z. B. nach
+        // dem Zusammenfuehren), bleibt der geloeschte Kunde geloescht – egal, ob er
+        // ueber die Doppel-Erkennung oder von Hand geloescht wurde.
+        if ($customer?->trashed() && $pdsUserEmployee !== null && $pdsUserEmployee->customer_id !== $customer->id) {
+            $customer = null;
+        }
+
         // 2. If not found by provider_id, try by email as customer
         if (! $customer && $email) {
             $existing = Customer::withTrashed()->where('email', $email)->first();
