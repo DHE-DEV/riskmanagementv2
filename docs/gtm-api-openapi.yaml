@@ -35,7 +35,8 @@ paths:
         zukünftiger Events). Dies umfasst sowohl von Global Travel Monitor gepflegte
         Events als auch Events von API-Partnern. Es werden nur Events zurückgegeben,
         die freigegeben (approved), aktiv und nicht archiviert sind. Mit start_date
-        und end_date kann der Zeitraum eingegrenzt werden.
+        und end_date lässt sich der Beginn der Events eingrenzen, mit active_from und
+        active_to die Überschneidung mit einem Zeitraum (z.B. Reisedaten).
       parameters:
         - name: risk_level
           in: query
@@ -71,13 +72,25 @@ paths:
           schema:
             type: string
             format: date
-          description: "Nur Events ab diesem Datum (z.B. 2026-03-01)"
+          description: "Nur Events, die an oder nach diesem Datum beginnen (z.B. 2026-03-01)"
         - name: end_date
           in: query
           schema:
             type: string
             format: date
-          description: "Nur Events bis zu diesem Datum (z.B. 2026-04-30)"
+          description: "Nur Events, die an oder vor diesem Datum beginnen (z.B. 2026-04-30)"
+        - name: active_from
+          in: query
+          schema:
+            type: string
+            format: date
+          description: "Nur Events, die an diesem Datum noch aktiv sind oder später enden; Events ohne Enddatum gelten als andauernd (z.B. Reisebeginn 2026-07-15)"
+        - name: active_to
+          in: query
+          schema:
+            type: string
+            format: date
+          description: "Nur Events, die an oder vor diesem Datum beginnen (z.B. Reiseende 2026-07-29). Mit active_from zusammen: alle Events, die sich mit dem Zeitraum überschneiden. Einzelner Stichtag: beide auf dasselbe Datum setzen."
         - name: per_page
           in: query
           schema:

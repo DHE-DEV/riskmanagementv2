@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Cache;
 class GtmEventService
 {
     public function __construct(
-        private readonly CountryLocator $countryLocator = new CountryLocator(),
+        private readonly CountryLocator $countryLocator = new CountryLocator,
     ) {}
 
     /**
@@ -53,20 +53,35 @@ class GtmEventService
         ?string $source = null,
         ?string $startDate = null,
         ?string $endDate = null,
+        ?string $activeFrom = null,
+        ?string $activeTo = null,
     ): Collection {
         $events = $this->getBaseEvents();
 
         if ($startDate !== null) {
             $start = \Carbon\Carbon::parse($startDate)->startOfDay();
-            $events = $events->filter(fn (CustomEvent $event) =>
-                $event->start_date === null || $event->start_date >= $start
+            $events = $events->filter(fn (CustomEvent $event) => $event->start_date === null || $event->start_date >= $start
             );
         }
 
         if ($endDate !== null) {
             $end = \Carbon\Carbon::parse($endDate)->endOfDay();
-            $events = $events->filter(fn (CustomEvent $event) =>
-                $event->start_date !== null && $event->start_date <= $end
+            $events = $events->filter(fn (CustomEvent $event) => $event->start_date !== null && $event->start_date <= $end
+            );
+        }
+
+        // Ueberlappung mit einem Zeitraum (z.B. Reisedaten): Ereignis endet nicht vor
+        // active_from und beginnt nicht nach active_to. Fehlendes Ende = andauernd,
+        // fehlender Beginn = bereits begonnen.
+        if ($activeFrom !== null) {
+            $from = \Carbon\Carbon::parse($activeFrom)->startOfDay();
+            $events = $events->filter(fn (CustomEvent $event) => $event->end_date === null || $event->end_date >= $from
+            );
+        }
+
+        if ($activeTo !== null) {
+            $to = \Carbon\Carbon::parse($activeTo)->endOfDay();
+            $events = $events->filter(fn (CustomEvent $event) => $event->start_date === null || $event->start_date <= $to
             );
         }
 
@@ -78,7 +93,7 @@ class GtmEventService
             $codes = array_map('trim', explode(',', $countryCode));
             $countries = Country::where(function ($query) use ($codes) {
                 $query->whereIn('iso_code', $codes)
-                      ->orWhereIn('iso3_code', $codes);
+                    ->orWhereIn('iso3_code', $codes);
             })->get();
 
             if ($countries->isNotEmpty()) {

@@ -40,7 +40,7 @@ Standardmäßig sind **60 Requests pro Minute** erlaubt – gezählt je API-Toke
 
 Der Events-Endpoint liefert alle aktiven Events (einschließlich zukünftiger Events), paginiert über die Query-Parameter `page` und `per_page` (Standard: 25, Maximum: **100** pro Seite). Pagination-Metadaten sind im `meta`-Objekt jeder Antwort enthalten.
 
-Es werden nur Events zurückgegeben, die freigegeben (`approved`), aktiv und nicht archiviert sind. Mit den Parametern `start_date` und `end_date` kann der Zeitraum eingegrenzt werden.
+Es werden nur Events zurückgegeben, die freigegeben (`approved`), aktiv und nicht archiviert sind. Mit den Parametern `start_date` und `end_date` lässt sich der Beginn der Events eingrenzen. Mit `active_from` und `active_to` erhalten Sie alle Events, die in einem Zeitraum (z.B. einer Reise) aktiv sind.
 
 ---
 
@@ -87,8 +87,10 @@ GET /v1/events
 | `event_category` | string | Nein | Filter nach Event-Kategorie-Code (z.B. `safety`, siehe Tabelle unten) |
 | `region` | integer | Nein | Filter nach Region-ID (numerische ID) |
 | `source` | string | Nein | Filter nach Event-Herkunft (z.B. `manual`, `passolution_infosystem` oder Name des API-Partners) |
-| `start_date` | date | Nein | Nur Events ab diesem Datum (z.B. `2026-03-01`) |
-| `end_date` | date | Nein | Nur Events bis zu diesem Datum (z.B. `2026-04-30`) |
+| `start_date` | date | Nein | Nur Events, die an oder nach diesem Datum beginnen (z.B. `2026-03-01`) |
+| `end_date` | date | Nein | Nur Events, die an oder vor diesem Datum beginnen (z.B. `2026-04-30`) |
+| `active_from` | date | Nein | Nur Events, die an diesem Datum noch aktiv sind oder später enden – Events ohne Enddatum zählen als andauernd (z.B. Reisebeginn `2026-07-15`) |
+| `active_to` | date | Nein | Nur Events, die an oder vor diesem Datum beginnen (z.B. Reiseende `2026-07-29`). Zusammen mit `active_from`: alle Events, die sich mit dem Zeitraum überschneiden. Für einen einzelnen Stichtag beide auf dasselbe Datum setzen. |
 | `per_page` | integer | Nein | Einträge pro Seite (Standard: 25, Maximum: 100) |
 | `page` | integer | Nein | Seitennummer (Standard: 1) |
 | `lang` | string | Nein | Sprache: `de` (Standard), `en`, `nl` – siehe [Sprache](#sprache) |
@@ -119,6 +121,10 @@ curl -H "Authorization: Bearer {TOKEN}" \
 # Events in einem Zeitraum
 curl -H "Authorization: Bearer {TOKEN}" \
   "https://platform.passolution.de/api/v1/events?start_date=2026-03-01&end_date=2026-03-31"
+
+# Alle Events, die während einer Reise aktiv sind (Überschneidung mit dem Reisezeitraum)
+curl -H "Authorization: Bearer {TOKEN}" \
+  "https://platform.passolution.de/api/v1/events?active_from=2026-07-15&active_to=2026-07-29&country=ES"
 
 # Filter kombinieren
 curl -H "Authorization: Bearer {TOKEN}" \

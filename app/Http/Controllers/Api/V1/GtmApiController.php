@@ -30,6 +30,8 @@ class GtmApiController extends Controller
             'source' => 'nullable|string|max:100',
             'start_date' => 'nullable|date',
             'end_date' => 'nullable|date',
+            'active_from' => 'nullable|date',
+            'active_to' => 'nullable|date|after_or_equal:active_from',
             'per_page' => 'nullable|integer|min:1|max:100',
             'page' => 'nullable|integer|min:1',
             'lang' => $this->languageRule(),
@@ -46,6 +48,8 @@ class GtmApiController extends Controller
             source: $request->input('source'),
             startDate: $request->input('start_date'),
             endDate: $request->input('end_date'),
+            activeFrom: $request->input('active_from'),
+            activeTo: $request->input('active_to'),
         );
 
         // Manual pagination on collection
